@@ -22,9 +22,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.PostAdd
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -58,8 +61,13 @@ import com.example.data.model.SplitType
 import com.example.domain.MonthlyLedgerCalculator
 import com.example.ui.components.CategoryBadgeIcon
 import com.example.ui.components.LedgerCard
+import com.example.ui.components.categoryAccentColor
+import com.example.ui.components.categoryIcon
+import com.example.ui.components.ledgerChoiceChipBorder
+import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountMedium
 import com.example.viewmodel.HouseholdUiState
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,12 +84,37 @@ fun BillsScreen(
         splits: Map<String, Long>,
         autoPost: Boolean
     ) -> Unit,
+    onUpdateRecurringBill: (
+        billId: String,
+        title: String,
+        category: ExpenseCategory,
+        amountCents: Long,
+        frequency: BillFrequency,
+        dueDayOfMonth: Int,
+        paidByMemberId: String,
+        splitType: SplitType,
+        splits: Map<String, Long>,
+        autoPost: Boolean
+    ) -> Unit,
+    onRestoreDefaultBills: () -> Unit,
     onToggleBill: (RecurringBill, Boolean) -> Unit,
     onDeleteBill: (RecurringBill) -> Unit,
-    onPostBillNow: (RecurringBill) -> Unit
+    onPostBillNow: (RecurringBill) -> Unit,
+    onLogCombinedRentElectricity: () -> Unit
 ) {
     val sym = state.household.currencySymbol
+    val fixedRentCents = state.household.effectiveFixedRentCents(state.recurringBills)
+    val canLogCombinedRent = state.household.rentIncludesElectricity &&
+        (state.isHomeowner || state.household.allowRoommatesRentSplit)
     var showCreateSheet by remember { mutableStateOf(false) }
+    var editingBill by remember { mutableStateOf<RecurringBill?>(null) }
+
+    val hasRentBill = remember(state.recurringBills) {
+        state.recurringBills.any { it.id == "fixed_house_rent" || it.categoryEnum() == ExpenseCategory.HOUSE_RENT }
+    }
+    val hasInternetBill = remember(state.recurringBills) {
+        state.recurringBills.any { it.id == "fixed_internet" || it.categoryEnum() == ExpenseCategory.INTERNET }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -102,7 +135,7 @@ fun BillsScreen(
                         style = MaterialTheme.typography.headlineSmall
                     )
                     Text(
-                        text = "House Rent ($935.00), Internet ($40.21), and repeating shared splits",
+                        text = "House Rent (${MonthlyLedgerCalculator.formatMoney(fixedRentCents, sym)}), Internet (${sym}40.21), and repeating splits",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -114,6 +147,80 @@ fun BillsScreen(
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("New Bill")
+                }
+            }
+        }
+
+        if (canLogCombinedRent) {
+            item {
+                LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Combined Rent + Electricity",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Text(
+                            text = "Got one bill for Rent + Electricity? Enter the total — House Rent stays fixed at ${MonthlyLedgerCalculator.formatMoney(fixedRentCents, sym)} and the rest is logged as Room Electricity.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = onLogCombinedRentElectricity,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("bills_log_combined_rent_button")
+                        ) {
+                            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Log Combined Rent + Electricity")
+                        }
+                    }
+                }
+            }
+        }
+
+        // One-tap banner if House Rent or Internet is missing
+        if (!hasRentBill || !hasInternetBill) {
+            item {
+                LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Add Fixed Monthly Bills",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Automatically add Room/House Rent (${sym}935.00) and Internet (${sym}40.21) as monthly auto-split bills. You can edit amounts anytime.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(
+                            onClick = onRestoreDefaultBills,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("restore_default_fixed_bills_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Add House Rent (${sym}935) & Internet (${sym}40.21)")
+                        }
+                    }
                 }
             }
         }
@@ -155,6 +262,7 @@ fun BillsScreen(
                     selectedMonthLabel = state.summary.monthLabel,
                     currencySymbol = sym,
                     onToggle = { active -> onToggleBill(bill, active) },
+                    onEdit = { editingBill = bill },
                     onPostNow = { onPostBillNow(bill) },
                     onDelete = { onDeleteBill(bill) }
                 )
@@ -166,15 +274,37 @@ fun BillsScreen(
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showCreateSheet = false },
-            sheetState = sheetState
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surface
         ) {
-            CreateRecurringBillSheet(
+            RecurringBillEditorSheet(
                 household = state.household,
                 defaultPayerId = state.currentMemberId,
-                onDismiss = { showCreateSheet = false },
+                existingBill = null,
                 onSave = { title, cat, cents, freq, day, payer, splitType, splits, autoPost ->
                     onSaveRecurringBill(title, cat, cents, freq, day, payer, splitType, splits, autoPost)
                     showCreateSheet = false
+                }
+            )
+        }
+    }
+
+    editingBill?.let { bill ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { editingBill = null },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            RecurringBillEditorSheet(
+                household = state.household,
+                defaultPayerId = bill.paidByMemberId,
+                existingBill = bill,
+                onSave = { title, cat, cents, freq, day, payer, splitType, splits, autoPost ->
+                    onUpdateRecurringBill(bill.id, title, cat, cents, freq, day, payer, splitType, splits, autoPost)
+                    editingBill = null
                 }
             )
         }
@@ -189,6 +319,7 @@ private fun RecurringBillCard(
     selectedMonthLabel: String,
     currencySymbol: String,
     onToggle: (Boolean) -> Unit,
+    onEdit: () -> Unit,
     onPostNow: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -207,7 +338,7 @@ private fun RecurringBillCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = bill.title, style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "${bill.frequencyEnum().label} · Day ${bill.dueDayOfMonth} · Paid by $payerName",
+                        text = "${bill.frequencyEnum().label} · Auto-adds on ${formatOrdinalDay(bill.dueDayOfMonth)} · Paid by $payerName",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -286,12 +417,27 @@ private fun RecurringBillCard(
                         else "Post to $selectedMonthLabel"
                     )
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Rounded.Delete,
-                        contentDescription = "Delete recurring bill",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("edit_bill_${bill.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit recurring bill",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("delete_bill_${bill.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Delete recurring bill",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -300,10 +446,10 @@ private fun RecurringBillCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CreateRecurringBillSheet(
+internal fun RecurringBillEditorSheet(
     household: Household,
     defaultPayerId: String,
-    onDismiss: () -> Unit,
+    existingBill: RecurringBill?,
     onSave: (
         title: String,
         category: ExpenseCategory,
@@ -317,13 +463,26 @@ private fun CreateRecurringBillSheet(
     ) -> Unit
 ) {
     val members = remember(household) { household.memberList() }
-    var title by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(ExpenseCategory.HOUSE_RENT) }
-    var frequency by remember { mutableStateOf(BillFrequency.MONTHLY) }
-    var dueDay by remember { mutableIntStateOf(1) }
-    var payerId by remember { mutableStateOf(defaultPayerId) }
-    var autoPost by remember { mutableStateOf(true) }
+    val isEditing = existingBill != null
+
+    var title by remember(existingBill) { mutableStateOf(existingBill?.title ?: "") }
+    var amountText by remember(existingBill) {
+        mutableStateOf(
+            if (existingBill != null) String.format(Locale.US, "%.2f", existingBill.amountCents / 100.0)
+            else ""
+        )
+    }
+    var category by remember(existingBill) {
+        mutableStateOf(existingBill?.categoryEnum() ?: ExpenseCategory.HOUSE_RENT)
+    }
+    var frequency by remember(existingBill) {
+        mutableStateOf(existingBill?.frequencyEnum() ?: BillFrequency.MONTHLY)
+    }
+    var dueDay by remember(existingBill) { mutableIntStateOf(existingBill?.dueDayOfMonth ?: 1) }
+    var payerId by remember(existingBill, defaultPayerId) {
+        mutableStateOf(existingBill?.paidByMemberId ?: defaultPayerId)
+    }
+    var autoPost by remember(existingBill) { mutableStateOf(existingBill?.autoPost ?: true) }
 
     val parsedCents = MonthlyLedgerCalculator.parseAmountExpressionToCents(amountText)
 
@@ -335,9 +494,64 @@ private fun CreateRecurringBillSheet(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(
-            text = "New Recurring Bill",
+            text = if (isEditing) "Edit Fixed Bill" else "New Recurring Bill",
             style = MaterialTheme.typography.titleLarge
         )
+
+        // Quick-Fill Presets when creating a new bill
+        if (!isEditing) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AssistChip(
+                    onClick = {
+                        title = "House Rent"
+                        amountText = "935.00"
+                        category = ExpenseCategory.HOUSE_RENT
+                        frequency = BillFrequency.MONTHLY
+                        dueDay = 1
+                    },
+                    label = { Text("House Rent · ${household.currencySymbol}935") }
+                )
+                AssistChip(
+                    onClick = {
+                        title = "Internet"
+                        amountText = "40.21"
+                        category = ExpenseCategory.INTERNET
+                        frequency = BillFrequency.MONTHLY
+                        dueDay = 1
+                    },
+                    label = { Text("Internet · ${household.currencySymbol}40.21") }
+                )
+                AssistChip(
+                    onClick = {
+                        title = "Electricity"
+                        category = ExpenseCategory.ELECTRICITY
+                        frequency = BillFrequency.MONTHLY
+                    },
+                    label = { Text("Electricity") }
+                )
+                AssistChip(
+                    onClick = {
+                        title = "Water & Trash"
+                        category = ExpenseCategory.OTHER
+                        frequency = BillFrequency.MONTHLY
+                        dueDay = 1
+                    },
+                    label = { Text("Water & Trash") }
+                )
+                AssistChip(
+                    onClick = {
+                        title = "Parking"
+                        category = ExpenseCategory.OTHER
+                        frequency = BillFrequency.MONTHLY
+                        dueDay = 1
+                    },
+                    label = { Text("Parking") }
+                )
+            }
+        }
 
         OutlinedTextField(
             value = title,
@@ -368,10 +582,10 @@ private fun CreateRecurringBillSheet(
                     val parsed = v.filter { it.isDigit() }.toIntOrNull()
                     if (parsed != null) dueDay = parsed.coerceIn(1, 28)
                 },
-                label = { Text("Due Day") },
+                label = { Text("Auto-Add Day (1–28)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
-                modifier = Modifier.weight(0.8f)
+                modifier = Modifier.weight(1.0f)
             )
         }
 
@@ -382,10 +596,21 @@ private fun CreateRecurringBillSheet(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ExpenseCategory.entries.forEach { cat ->
+                val isSelected = category == cat
+                val accent = categoryAccentColor(cat)
                 FilterChip(
-                    selected = category == cat,
+                    selected = isSelected,
                     onClick = { category = cat },
-                    label = { Text(cat.label) }
+                    label = { Text(cat.label, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = categoryIcon(cat),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    colors = ledgerChoiceChipColors(selectedAccent = accent),
+                    border = ledgerChoiceChipBorder(isSelected, selectedAccent = accent)
                 )
             }
         }
@@ -394,10 +619,13 @@ private fun CreateRecurringBillSheet(
         Text("Frequency", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BillFrequency.entries.forEach { freq ->
+                val isSelected = frequency == freq
                 FilterChip(
-                    selected = frequency == freq,
+                    selected = isSelected,
                     onClick = { frequency = freq },
-                    label = { Text(freq.label) }
+                    label = { Text(freq.label, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                    colors = ledgerChoiceChipColors(),
+                    border = ledgerChoiceChipBorder(isSelected)
                 )
             }
         }
@@ -406,10 +634,13 @@ private fun CreateRecurringBillSheet(
         Text("Paid By", style = MaterialTheme.typography.labelLarge)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             members.forEach { member ->
+                val isSelected = payerId == member.memberId
                 FilterChip(
-                    selected = payerId == member.memberId,
+                    selected = isSelected,
                     onClick = { payerId = member.memberId },
-                    label = { Text(member.name) }
+                    label = { Text(member.name, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                    colors = ledgerChoiceChipColors(),
+                    border = ledgerChoiceChipBorder(isSelected)
                 )
             }
         }
@@ -452,7 +683,7 @@ private fun CreateRecurringBillSheet(
                 .height(52.dp)
                 .testTag("save_recurring_bill_button")
         ) {
-            Text("Save Recurring Bill")
+            Text(if (isEditing) "Save Changes" else "Save Recurring Bill")
         }
 
         Spacer(modifier = Modifier.height(20.dp))

@@ -135,7 +135,10 @@ service cloud.firestore {
              data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 4 &&
              isValidMemberUids(data.memberUids) &&
              data.members is map && data.members.size() >= 1 && data.members.size() <= 16 &&
-             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             (!('rentIncludesElectricity' in data) || data.rentIncludesElectricity is bool) &&
+             (!('fixedRentCents' in data) || (data.fixedRentCents is int && data.fixedRentCents > 0 && data.fixedRentCents <= 100000000)) &&
+             (!('allowRoommatesRentSplit' in data) || data.allowRoommatesRentSplit is bool);
     }
 
     function isValidExpense(data) {
@@ -272,7 +275,7 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(householdId) &&
                        incoming().keys().hasAll(['name', 'inviteCode', 'currencySymbol', 'memberUids', 'members', 'createdByUid', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['name', 'inviteCode', 'currencySymbol', 'memberUids', 'members', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'inviteCode', 'currencySymbol', 'memberUids', 'members', 'rentIncludesElectricity', 'fixedRentCents', 'allowRoommatesRentSplit', 'createdByUid', 'createdAt', 'updatedAt']) &&
                        isValidHousehold(incoming()) &&
                        incoming().createdByUid == request.auth.uid &&
                        incoming().memberUids == [request.auth.uid] &&
@@ -291,7 +294,7 @@ service cloud.firestore {
                            request.auth.uid in existing().memberUids &&
                            request.auth.uid in incoming().memberUids &&
                            incoming().memberUids == existing().memberUids &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currencySymbol', 'members', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currencySymbol', 'members', 'rentIncludesElectricity', 'fixedRentCents', 'allowRoommatesRentSplit', 'updatedAt'])
                          ) ||
                          // Action 2: Roommate joins via Homeowner Code + Username (strictly additive: adds 1 new roommate slot)
                          (
@@ -313,6 +316,14 @@ service cloud.firestore {
                            request.auth.uid in incoming().memberUids &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt']) &&
                            incoming().members.diff(existing().members).affectedKeys().size() == 1
+                         ) ||
+                         // Action 4: Roommate updates Rent + Electricity split rule when allowed by homeowner
+                         (
+                           request.auth == null &&
+                           (!('allowRoommatesRentSplit' in existing()) || existing().allowRoommatesRentSplit == true) &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().members == existing().members &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['rentIncludesElectricity', 'fixedRentCents', 'updatedAt'])
                          )
                        );
 
@@ -324,7 +335,10 @@ service cloud.firestore {
 
       // --- 3A. EXPENSES SUBCOLLECTION ---
       match /expenses/{expenseId} {
-        allow get: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(expenseId) && (
+          (resource == null && isHouseholdMember(householdId)) ||
+          (resource != null && canReadSubcollectionDoc(householdId, existing()))
+        );
         allow list: if canListSubcollectionDoc(householdId, existing());
 
         allow create: if isValidId(householdId) &&
@@ -354,7 +368,10 @@ service cloud.firestore {
 
       // --- 3B. RECEIPT IMAGES SUBCOLLECTION ---
       match /receipts/{expenseId} {
-        allow get: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(expenseId) && (
+          (resource == null && isHouseholdMember(householdId)) ||
+          (resource != null && canReadSubcollectionDoc(householdId, existing()))
+        );
         allow list: if canListSubcollectionDoc(householdId, existing());
 
         allow create: if isValidId(householdId) &&
@@ -378,7 +395,10 @@ service cloud.firestore {
 
       // --- 3C. SETTLEMENTS SUBCOLLECTION ---
       match /settlements/{settlementId} {
-        allow get: if isValidId(householdId) && isValidId(settlementId) && canReadSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(settlementId) && (
+          (resource == null && isHouseholdMember(householdId)) ||
+          (resource != null && canReadSubcollectionDoc(householdId, existing()))
+        );
         allow list: if canListSubcollectionDoc(householdId, existing());
 
         allow create: if isValidId(householdId) &&
@@ -402,7 +422,10 @@ service cloud.firestore {
 
       // --- 3D. RECURRING BILLS SUBCOLLECTION ---
       match /recurringBills/{billId} {
-        allow get: if isValidId(householdId) && isValidId(billId) && canReadSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(billId) && (
+          (resource == null && isHouseholdMember(householdId)) ||
+          (resource != null && canReadSubcollectionDoc(householdId, existing()))
+        );
         allow list: if canListSubcollectionDoc(householdId, existing());
 
         allow create: if isValidId(householdId) &&
@@ -432,7 +455,10 @@ service cloud.firestore {
 
       // --- 3E. PAYMENT NUDGES SUBCOLLECTION ---
       match /paymentNudges/{nudgeId} {
-        allow get: if isValidId(householdId) && isValidId(nudgeId) && canReadSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(nudgeId) && (
+          (resource == null && isHouseholdMember(householdId)) ||
+          (resource != null && canReadSubcollectionDoc(householdId, existing()))
+        );
         allow list: if canListSubcollectionDoc(householdId, existing());
 
         allow create: if isValidId(householdId) &&

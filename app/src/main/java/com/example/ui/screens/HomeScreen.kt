@@ -21,6 +21,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,15 +45,20 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Receipt
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -88,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.Expense
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.PaymentNudge
+import com.example.data.model.Settlement
 import com.example.domain.MemberSheetRow
 import com.example.domain.MonthlyLedgerCalculator
 import com.example.domain.SuggestedTransfer
@@ -95,6 +103,8 @@ import com.example.ui.components.CategoryBadgeIcon
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.MemberAvatar
 import com.example.ui.components.categoryAccentColor
+import com.example.ui.components.ledgerChoiceChipBorder
+import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountCompact
 import com.example.ui.theme.MonoAmountHero
 import com.example.ui.theme.MonoAmountLarge
@@ -111,7 +121,10 @@ fun HomeScreen(
     receiptViewerState: ReceiptViewerState,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
+    onSelectMonth: (String) -> Unit,
     onShareMonthlySheet: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onEditLastMonthBalances: () -> Unit,
     onInspectExpense: (Expense) -> Unit,
     onDismissExpenseDetail: () -> Unit,
     onDeleteExpense: (Expense) -> Unit,
@@ -167,31 +180,59 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onShareMonthlySheet,
-                        modifier = Modifier.testTag("share_sheet_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Share monthly sheet",
-                            tint = MaterialTheme.colorScheme.primary
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                         )
+                    ) {
+                        IconButton(
+                            onClick = onShareMonthlySheet,
+                            modifier = Modifier.testTag("share_sheet_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "Share monthly sheet",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                    ) {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("open_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Open settings",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Floating Pill Month Switcher
+        // Floating Pill Month Switcher (strictly bounded to months with data + current month)
         item {
             val extended = RoomLedgerThemeTokens.extended
+            val currentMonthKey = remember { MonthlyLedgerCalculator.currentMonthKey() }
+            var showMonthMenu by remember { mutableStateOf(false) }
+            val hasMultipleMonths = state.availableMonthKeys.size > 1
+
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
@@ -221,37 +262,89 @@ fun HomeScreen(
                     ) {
                         IconButton(
                             onClick = onPreviousMonth,
+                            enabled = state.canGoPreviousMonth,
                             modifier = Modifier.testTag("prev_month_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                                 contentDescription = "Previous month",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = MaterialTheme.colorScheme.onSurface.copy(
+                                    alpha = if (state.canGoPreviousMonth) 1f else 0.25f
+                                )
                             )
                         }
-                        AnimatedContent(
-                            targetState = summary.monthLabel,
-                            transitionSpec = {
-                                (fadeIn(tween(200)) + slideInVertically { it / 5 })
-                                    .togetherWith(fadeOut(tween(150)) + slideOutVertically { -it / 5 })
-                            },
-                            label = "month_label_transition"
-                        ) { label ->
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.testTag("selected_month_label")
-                            )
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = hasMultipleMonths) { showMonthMenu = true }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AnimatedContent(
+                                    targetState = summary.monthLabel,
+                                    transitionSpec = {
+                                        (fadeIn(tween(200)) + slideInVertically { it / 5 })
+                                            .togetherWith(fadeOut(tween(150)) + slideOutVertically { -it / 5 })
+                                    },
+                                    label = "month_label_transition"
+                                ) { label ->
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.testTag("selected_month_label")
+                                    )
+                                }
+                                if (hasMultipleMonths) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ExpandMore,
+                                        contentDescription = "Choose available month",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showMonthMenu,
+                                onDismissRequest = { showMonthMenu = false }
+                            ) {
+                                state.availableMonthKeys.reversed().forEach { key ->
+                                    val isCurrent = key == currentMonthKey
+                                    val isSelected = key == state.selectedMonthKey
+                                    val label = MonthlyLedgerCalculator.formatMonthLabel(key)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isCurrent) "$label (Current)" else label,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                }
+                                            )
+                                        },
+                                        onClick = {
+                                            showMonthMenu = false
+                                            onSelectMonth(key)
+                                        }
+                                    )
+                                }
+                            }
                         }
                         IconButton(
                             onClick = onNextMonth,
+                            enabled = state.canGoNextMonth,
                             modifier = Modifier.testTag("next_month_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                 contentDescription = "Next month",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = MaterialTheme.colorScheme.onSurface.copy(
+                                    alpha = if (state.canGoNextMonth) 1f else 0.25f
+                                )
                             )
                         }
                     }
@@ -340,14 +433,19 @@ fun HomeScreen(
                 totalLastMonthCents = summary.totalLastMonthBalanceCents,
                 totalPendingCents = summary.totalPendingCheckCents,
                 currentMemberId = state.currentMemberId,
-                currencySymbol = sym
+                currencySymbol = sym,
+                canEditLastMonth = state.isHomeowner,
+                onEditLastMonthBalances = onEditLastMonthBalances
             )
         }
 
-        // 6. Automatic Minimum-Transfer Settlements Card
+        // 6. Zelle & Automatic Debt Settlement Tracker
         item {
             SuggestedSettlementsCard(
                 transfers = summary.suggestedTransfers,
+                memberRows = summary.memberRows,
+                monthSettlements = summary.monthSettlements,
+                memberNameResolver = { state.household.memberName(it) },
                 currencySymbol = sym,
                 onSettleClick = { settlingTransfer = it },
                 onRemindClick = onSendNudge
@@ -411,17 +509,17 @@ private fun PerPersonBalanceCardsRow(
             val badgeBg = when {
                 isCreditor -> extended.positiveContainer
                 isDebtor -> extended.negativeContainer
-                else -> MaterialTheme.colorScheme.surfaceVariant
+                else -> extended.positiveContainer
             }
             val badgeFg = when {
                 isCreditor -> extended.positive
                 isDebtor -> extended.negative
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                else -> extended.positive
             }
             val statusLabel = when {
                 isCreditor -> "Owed ${MonthlyLedgerCalculator.formatMoney(-row.thisMonthPendingCents, currencySymbol)}"
                 isDebtor -> "Owes ${MonthlyLedgerCalculator.formatMoney(row.thisMonthPendingCents, currencySymbol)}"
-                else -> "Settled up"
+                else -> "Clear"
             }
 
             val cardShape = MaterialTheme.shapes.medium
@@ -1098,7 +1196,9 @@ private fun MonthlySheetTableCard(
     totalLastMonthCents: Long,
     totalPendingCents: Long,
     currentMemberId: String,
-    currencySymbol: String
+    currencySymbol: String,
+    canEditLastMonth: Boolean,
+    onEditLastMonthBalances: () -> Unit
 ) {
     val extended = RoomLedgerThemeTokens.extended
     LedgerCard(modifier = Modifier.fillMaxWidth()) {
@@ -1108,15 +1208,31 @@ private fun MonthlySheetTableCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Roommate Balance Sheet",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = "- owed to you / + you owe",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Roommate Balance Sheet",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "- owed to you · + you owe",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (canEditLastMonth) {
+                    TextButton(
+                        onClick = onEditLastMonthBalances,
+                        modifier = Modifier.testTag("edit_last_month_balances_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Last Mo.")
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1246,30 +1362,55 @@ private fun MonthlySheetTableCard(
 @Composable
 private fun SuggestedSettlementsCard(
     transfers: List<SuggestedTransfer>,
+    memberRows: List<MemberSheetRow>,
+    monthSettlements: List<Settlement>,
+    memberNameResolver: (String) -> String,
     currencySymbol: String,
     onSettleClick: (SuggestedTransfer) -> Unit,
     onRemindClick: (SuggestedTransfer) -> Unit
 ) {
     val extended = RoomLedgerThemeTokens.extended
+    val clearCount = memberRows.count { it.thisMonthPendingCents <= 0L }
+    val allClear = transfers.isEmpty()
+
     LedgerCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Payments,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "Automatic Debt Settlement",
-                    style = MaterialTheme.typography.titleMedium
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Payments,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Zelle & Debt Settlement",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                if (memberRows.isNotEmpty()) {
+                    Surface(
+                        color = if (allClear) extended.positiveContainer else extended.warningContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = if (allClear) "All Clear" else "$clearCount/${memberRows.size} Clear",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (allClear) extended.positive else extended.warning,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
             }
 
             if (transfers.isEmpty()) {
@@ -1289,12 +1430,12 @@ private fun SuggestedSettlementsCard(
                     )
                     Column {
                         Text(
-                            text = "Everyone is squared up!",
+                            text = "Everyone is clear!",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "No pending transfers needed for this month.",
+                            text = "No pending Zelle transfers needed for this month.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1347,15 +1488,15 @@ private fun SuggestedSettlementsCard(
                             FilledTonalButton(
                                 onClick = { onSettleClick(transfer) },
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(1.25f)
                                     .testTag("settle_transfer_${idx}")
                             ) {
-                                Text("Settle Up")
+                                Text("Mark Paid (Zelle)")
                             }
                             OutlinedButton(
                                 onClick = { onRemindClick(transfer) },
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(0.85f)
                                     .testTag("remind_transfer_${idx}")
                             ) {
                                 Icon(
@@ -1363,9 +1504,60 @@ private fun SuggestedSettlementsCard(
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text("Remind")
                             }
+                        }
+                    }
+                }
+            }
+
+            // Cleared Payments Log for this month so everyone sees who already sent Zelle
+            if (monthSettlements.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "CLEARED THIS MONTH",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = extended.positive
+                    )
+                    monthSettlements.forEach { settlement ->
+                        val fromName = memberNameResolver(settlement.fromMemberId)
+                        val toName = memberNameResolver(settlement.toMemberId)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.small)
+                                .background(extended.positiveContainer.copy(alpha = 0.55f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Cleared",
+                                tint = extended.positive,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$fromName paid $toName",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = settlement.note?.takeIf { it.isNotBlank() } ?: "Zelle",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = MonthlyLedgerCalculator.formatMoney(settlement.amountCents, currencySymbol),
+                                style = MonoAmountCompact.copy(fontWeight = FontWeight.Bold),
+                                color = extended.positive
+                            )
                         }
                     }
                 }
@@ -1374,6 +1566,9 @@ private fun SuggestedSettlementsCard(
     }
 }
 
+private val PAYMENT_METHODS = listOf("Zelle", "Cash", "Venmo", "Bank")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettleUpDialog(
     transfer: SuggestedTransfer,
@@ -1384,12 +1579,13 @@ private fun SettleUpDialog(
     var amountText by remember(transfer) {
         mutableStateOf(String.format(Locale.US, "%.2f", transfer.amountCents / 100.0))
     }
-    var note by remember { mutableStateOf("") }
+    var paymentMethod by remember(transfer) { mutableStateOf("Zelle") }
+    var referenceNote by remember(transfer) { mutableStateOf("") }
     val parsedCents = MonthlyLedgerCalculator.parseAmountExpressionToCents(amountText)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Record Settlement") },
+        title = { Text("Mark Payment Received") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -1401,15 +1597,38 @@ private fun SettleUpDialog(
                     value = amountText,
                     onValueChange = { amountText = it },
                     label = { Text("Amount ($currencySymbol)") },
+                    supportingText = {
+                        Text("Enter full amount to mark Clear, or a partial amount to carry the rest forward.")
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text(
+                    text = "Payment Method",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PAYMENT_METHODS.forEach { method ->
+                        val isSelected = paymentMethod == method
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { paymentMethod = method },
+                            label = { Text(method, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                            colors = ledgerChoiceChipColors(),
+                            border = ledgerChoiceChipBorder(isSelected)
+                        )
+                    }
+                }
                 OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it.take(160) },
-                    label = { Text("Payment note (optional)") },
-                    placeholder = { Text("e.g., Zelle, Venmo, Cash") },
+                    value = referenceNote,
+                    onValueChange = { referenceNote = it.take(120) },
+                    label = { Text("$paymentMethod confirmation / memo (optional)") },
+                    placeholder = { Text("e.g., Conf #8492 or Nov 30") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1419,12 +1638,14 @@ private fun SettleUpDialog(
             Button(
                 onClick = {
                     if (parsedCents != null && parsedCents > 0L) {
-                        onConfirm(parsedCents, note.takeIf { it.isNotBlank() })
+                        val ref = referenceNote.trim()
+                        val fullNote = if (ref.isNotEmpty()) "$paymentMethod · $ref" else paymentMethod
+                        onConfirm(parsedCents, fullNote)
                     }
                 },
                 enabled = parsedCents != null && parsedCents > 0L
             ) {
-                Text("Confirm Payment")
+                Text("Mark Paid")
             }
         },
         dismissButton = {

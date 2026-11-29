@@ -4,9 +4,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.Expense
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.ExpenseLineItem
 import com.example.data.model.Household
+import com.example.data.model.RecurringBill
 import com.example.data.model.SplitType
 import com.example.data.repository.HouseholdRepository
 import com.example.domain.MonthlyLedgerCalculator
@@ -47,6 +49,11 @@ data class AddExpenseUiState(
     val receiptBase64: String? = null,
     val metadata: ReceiptMetadata? = null,
     val aiStatus: AiScanStatus = AiScanStatus.Idle,
+    val canUseRentElectricitySplit: Boolean = false,
+    val splitRentAndElectricity: Boolean = false,
+    val fixedRentCents: Long = 93_500L,
+    val rentAlreadyLoggedThisMonth: Boolean = false,
+    val rentBill: RecurringBill? = null,
     val isSaving: Boolean = false,
     val saveError: String? = null
 ) {
@@ -55,6 +62,16 @@ data class AddExpenseUiState(
 
     val isExpressionInput: Boolean
         get() = amountInput.contains("+")
+
+    val isRentElectricitySplitApplicable: Boolean
+        get() = category == ExpenseCategory.HOUSE_RENT && canUseRentElectricitySplit
+
+    val electricityRemainderCents: Long?
+        get() = if (isRentElectricitySplitApplicable && splitRentAndElectricity) {
+            parsedTotalCents?.let { it - fixedRentCents }?.takeIf { it > 0L }
+        } else {
+            null
+        }
 }
 
 class AddExpenseViewModel(
@@ -70,7 +87,15 @@ class AddExpenseViewModel(
     private var scanJob: Job? = null
     private var metadataJob: Job? = null
 
-    fun resetForHousehold(household: Household, currentMemberId: String, monthKey: String) {
+    fun resetForHousehold(
+        household: Household,
+        currentMemberId: String,
+        monthKey: String,
+        isHomeowner: Boolean = true,
+        recurringBills: List<RecurringBill> = emptyList(),
+        existingExpenses: List<Expense> = emptyList(),
+        initialCategory: ExpenseCategory = ExpenseCategory.FOOD_GROCERIES
+    ) {
         scanJob?.cancel()
         metadataJob?.cancel()
         val members = household.memberList()
@@ -80,11 +105,36 @@ class AddExpenseViewModel(
         } else {
             "100"
         }
+        val rentBill = recurringBills.firstOrNull {
+            it.id == "fixed_house_rent" || it.categoryEnum() == ExpenseCategory.HOUSE_RENT
+        }
+        val fixedRent = household.effectiveFixedRentCents(recurringBills)
+        val canUseSplit = isHomeowner || household.allowRoommatesRentSplit
+        val splitDefault = canUseSplit && household.rentIncludesElectricity
+        val rentAlreadyLogged = existingExpenses.any {
+            it.monthKey == monthKey && (
+                it.categoryEnum() == ExpenseCategory.HOUSE_RENT ||
+                    (rentBill != null && it.recurringBillId == rentBill.id)
+                )
+        }
+        val initialTitle = if (initialCategory == ExpenseCategory.HOUSE_RENT && splitDefault) {
+            "House Rent + Electricity"
+        } else {
+            ""
+        }
+
         _state.value = AddExpenseUiState(
+            title = initialTitle,
+            category = initialCategory,
             monthKey = monthKey,
             paidByMemberId = currentMemberId.ifBlank { members.firstOrNull()?.memberId.orEmpty() },
             selectedMemberIds = memberIds,
-            percentInputs = members.associate { it.memberId to equalPct }
+            percentInputs = members.associate { it.memberId to equalPct },
+            canUseRentElectricitySplit = canUseSplit,
+            splitRentAndElectricity = splitDefault,
+            fixedRentCents = fixedRent,
+            rentAlreadyLoggedThisMonth = rentAlreadyLogged,
+            rentBill = rentBill
         )
     }
 
@@ -92,9 +142,12 @@ class AddExpenseViewModel(
     fun updateMerchant(value: String) = _state.update { it.copy(merchant = value) }
     fun updateAmountInput(value: String) = _state.update { it.copy(amountInput = value, saveError = null) }
     fun updateNote(value: String) = _state.update { it.copy(note = value) }
-    fun updateCategory(category: ExpenseCategory) = _state.update { it.copy(category = category) }
+    fun updateCategory(category: ExpenseCategory) = _state.update { it.copy(category = category, saveError = null) }
     fun updatePaidBy(memberId: String) = _state.update { it.copy(paidByMemberId = memberId) }
     fun updateSplitType(splitType: SplitType) = _state.update { it.copy(splitType = splitType, saveError = null) }
+    fun toggleSplitRentAndElectricity(enabled: Boolean) = _state.update {
+        it.copy(splitRentAndElectricity = enabled, saveError = null)
+    }
 
     fun toggleMemberInSplit(memberId: String) {
         _state.update { current ->
@@ -277,7 +330,35 @@ class AddExpenseViewModel(
         }
     }
 
-    fun saveExpense(household: Household, onSaved: () -> Unit) {
+    private fun computeSubSplitsForAmount(
+        targetCents: Long,
+        totalCents: Long,
+        totalSplits: Map<String, Long>,
+        state: AddExpenseUiState
+    ): Map<String, Long> {
+        val members = state.selectedMemberIds.toList()
+        return when (state.splitType) {
+            SplitType.EQUAL -> MonthlyLedgerCalculator.computeEqualSplits(targetCents, members)
+            SplitType.PERCENT -> {
+                val pcts = members.associateWith { id ->
+                    state.percentInputs[id]?.trim()?.toDoubleOrNull() ?: 0.0
+                }
+                MonthlyLedgerCalculator.computePercentSplits(targetCents, pcts)
+            }
+            SplitType.EXACT -> {
+                if (totalCents <= 0L) {
+                    MonthlyLedgerCalculator.computeEqualSplits(targetCents, members)
+                } else {
+                    val pcts = members.associateWith { id ->
+                        ((totalSplits[id] ?: 0L).toDouble() / totalCents.toDouble()) * 100.0
+                    }
+                    MonthlyLedgerCalculator.computePercentSplits(targetCents, pcts)
+                }
+            }
+        }
+    }
+
+    fun saveExpense(household: Household, onSaved: (String) -> Unit) {
         val s = _state.value
         val totalCents = s.parsedTotalCents
         if (totalCents == null || totalCents <= 0L) {
@@ -296,33 +377,79 @@ class AddExpenseViewModel(
             if (s.note.isNotBlank()) add(s.note.trim())
         }.joinToString(" · ").takeIf { it.isNotBlank() }
 
+        val sym = household.currencySymbol
+        val monthLabel = MonthlyLedgerCalculator.formatMonthLabel(s.monthKey)
+        val shouldSplitRentAndElec = s.isRentElectricitySplitApplicable &&
+            s.splitRentAndElectricity &&
+            totalCents > s.fixedRentCents
+
         viewModelScope.launch {
             _state.update { it.copy(isSaving = true, saveError = null) }
-            val result = repository.saveExpenseWithReceipt(
-                household = household,
-                title = title,
-                merchant = s.merchant.trim(),
-                category = s.category,
-                monthKey = s.monthKey,
-                totalCents = totalCents,
-                paidByMemberId = s.paidByMemberId,
-                splitType = s.splitType,
-                splits = splits,
-                note = combinedNote,
-                lineItems = s.lineItems.takeIf { it.isNotEmpty() },
-                receiptBase64 = s.receiptBase64,
-                receiptDateLabel = s.metadata?.dateLabel,
-                receiptTimeLabel = s.metadata?.timeLabel,
-                receiptLocationLabel = s.metadata?.locationLabel,
-                receiptLatitude = s.metadata?.latitude,
-                receiptLongitude = s.metadata?.longitude,
-                actorId = actorId
-            )
-            _state.update { it.copy(isSaving = false) }
-            result.onSuccess {
-                onSaved()
-            }.onFailure { err ->
-                _state.update { it.copy(saveError = err.localizedMessage ?: "Failed to save expense.") }
+            if (shouldSplitRentAndElec) {
+                val elecCents = totalCents - s.fixedRentCents
+                val rentSplits = computeSubSplitsForAmount(s.fixedRentCents, totalCents, splits, s)
+                val elecSplits = computeSubSplitsForAmount(elecCents, totalCents, splits, s)
+                val result = repository.saveCombinedRentAndElectricity(
+                    household = household,
+                    merchant = s.merchant.trim(),
+                    monthKey = s.monthKey,
+                    totalCents = totalCents,
+                    fixedRentCents = s.fixedRentCents,
+                    paidByMemberId = s.paidByMemberId,
+                    splitType = s.splitType,
+                    rentSplits = rentSplits,
+                    electricitySplits = elecSplits,
+                    note = combinedNote,
+                    receiptBase64 = s.receiptBase64,
+                    receiptDateLabel = s.metadata?.dateLabel,
+                    receiptTimeLabel = s.metadata?.timeLabel,
+                    receiptLocationLabel = s.metadata?.locationLabel,
+                    receiptLatitude = s.metadata?.latitude,
+                    receiptLongitude = s.metadata?.longitude,
+                    rentBill = s.rentBill,
+                    rentAlreadyLoggedThisMonth = s.rentAlreadyLoggedThisMonth,
+                    actorId = actorId
+                )
+                _state.update { it.copy(isSaving = false) }
+                result.onSuccess { saved ->
+                    val rentStr = MonthlyLedgerCalculator.formatMoney(saved.rentCents, sym)
+                    val elecStr = MonthlyLedgerCalculator.formatMoney(saved.electricityCents, sym)
+                    val msg = if (saved.rentAdded) {
+                        "Saved House Rent ($rentStr) + Room Electricity ($elecStr) to $monthLabel."
+                    } else {
+                        "House Rent ($rentStr) already logged — added Room Electricity ($elecStr) to $monthLabel."
+                    }
+                    onSaved(msg)
+                }.onFailure { err ->
+                    _state.update { it.copy(saveError = err.localizedMessage ?: "Failed to save Rent + Electricity.") }
+                }
+            } else {
+                val result = repository.saveExpenseWithReceipt(
+                    household = household,
+                    title = title,
+                    merchant = s.merchant.trim(),
+                    category = s.category,
+                    monthKey = s.monthKey,
+                    totalCents = totalCents,
+                    paidByMemberId = s.paidByMemberId,
+                    splitType = s.splitType,
+                    splits = splits,
+                    note = combinedNote,
+                    lineItems = s.lineItems.takeIf { it.isNotEmpty() },
+                    receiptBase64 = s.receiptBase64,
+                    receiptDateLabel = s.metadata?.dateLabel,
+                    receiptTimeLabel = s.metadata?.timeLabel,
+                    receiptLocationLabel = s.metadata?.locationLabel,
+                    receiptLatitude = s.metadata?.latitude,
+                    receiptLongitude = s.metadata?.longitude,
+                    actorId = actorId
+                )
+                _state.update { it.copy(isSaving = false) }
+                result.onSuccess {
+                    onSaved("Expense saved to $monthLabel ledger.")
+                }.onFailure { err ->
+                    _state.update { it.copy(saveError = err.localizedMessage ?: "Failed to save expense.") }
+                }
             }
         }
     }

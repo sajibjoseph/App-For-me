@@ -61,7 +61,10 @@ import com.example.data.model.Settlement
 import com.example.domain.MonthlyLedgerCalculator
 import com.example.ui.components.CategoryBadgeIcon
 import com.example.ui.components.LedgerCard
+import com.example.ui.components.categoryAccentColor
 import com.example.ui.components.decodeBase64Bitmap
+import com.example.ui.components.ledgerChoiceChipBorder
+import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountCompact
 import com.example.ui.theme.MonoAmountMedium
 import com.example.ui.theme.RoomLedgerThemeTokens
@@ -125,7 +128,9 @@ fun HistoryScreen(
                 FilterChip(
                     selected = groupByCategory,
                     onClick = { groupByCategory = !groupByCategory },
-                    label = { Text(if (groupByCategory) "Sheet View" else "Timeline") },
+                    label = { Text(if (groupByCategory) "Sheet View" else "Timeline", fontWeight = if (groupByCategory) FontWeight.SemiBold else FontWeight.Normal) },
+                    colors = ledgerChoiceChipColors(),
+                    border = ledgerChoiceChipBorder(groupByCategory),
                     modifier = Modifier.testTag("toggle_history_grouping")
                 )
             }
@@ -152,17 +157,24 @@ fun HistoryScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 item {
+                    val allSelected = selectedCategory == null
                     FilterChip(
-                        selected = selectedCategory == null,
+                        selected = allSelected,
                         onClick = { selectedCategory = null },
-                        label = { Text("All") }
+                        label = { Text("All", fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                        colors = ledgerChoiceChipColors(),
+                        border = ledgerChoiceChipBorder(allSelected)
                     )
                 }
                 items(ExpenseCategory.entries) { cat ->
+                    val isSelected = selectedCategory == cat
+                    val accent = categoryAccentColor(cat)
                     FilterChip(
-                        selected = selectedCategory == cat,
+                        selected = isSelected,
                         onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                        label = { Text(cat.shortLabel) },
+                        label = { Text(cat.shortLabel, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                        colors = ledgerChoiceChipColors(selectedAccent = accent),
+                        border = ledgerChoiceChipBorder(isSelected, selectedAccent = accent),
                         modifier = Modifier.testTag("filter_cat_${cat.name.lowercase()}")
                     )
                 }

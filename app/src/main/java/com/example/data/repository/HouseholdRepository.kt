@@ -33,6 +33,12 @@ import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
 import java.util.UUID
 
+data class CombinedRentSaveResult(
+    val rentAdded: Boolean,
+    val rentCents: Long,
+    val electricityCents: Long
+)
+
 class HouseholdRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
@@ -188,6 +194,9 @@ class HouseholdRepository(
                     "currencySymbol" to currencySymbol.trim().ifBlank { "$" }.take(4),
                     "memberUids" to listOf(uid),
                     "members" to membersMap,
+                    "rentIncludesElectricity" to true,
+                    "fixedRentCents" to 93_500L,
+                    "allowRoommatesRentSplit" to true,
                     "createdByUid" to uid,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -471,18 +480,129 @@ class HouseholdRepository(
         }
     }
 
-    suspend fun updateHouseholdName(householdId: String, newName: String): Result<Unit> {
+    suspend fun updateAllOpeningBalances(
+        household: Household,
+        openingBalancesByMemberId: Map<String, Long>
+    ): Result<Unit> {
+        val path = "households/${household.id}"
+        return try {
+            requireHomeownerUid()
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            household.members.forEach { (memberId, existing) ->
+                val newCents = openingBalancesByMemberId[memberId] ?: existing.openingBalanceCents
+                updates["members.$memberId"] = mapOf(
+                    "name" to existing.name,
+                    "avatarColorHex" to existing.avatarColorHex,
+                    "openingBalanceCents" to newCents,
+                    "linkedUid" to existing.linkedUid
+                )
+            }
+            db.collection("households").document(household.id).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateHouseholdName(householdId: String, newName: String): Result<Unit> =
+        updateHouseholdSettings(householdId = householdId, newName = newName, currencySymbol = null)
+
+    suspend fun updateHouseholdSettings(
+        householdId: String,
+        newName: String,
+        currencySymbol: String?
+    ): Result<Unit> {
         val path = "households/$householdId"
         return try {
             requireHomeownerUid()
-            val clean = newName.trim().take(60)
-            require(clean.isNotEmpty()) { "Household name cannot be empty." }
-            db.collection("households").document(householdId).update(
-                mapOf(
-                    "name" to clean,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val cleanName = newName.trim().take(60)
+            require(cleanName.isNotEmpty()) { "Household name cannot be empty." }
+            val updates = mutableMapOf<String, Any>(
+                "name" to cleanName,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val cleanSymbol = currencySymbol?.trim()?.take(4)
+            if (!cleanSymbol.isNullOrEmpty()) {
+                updates["currencySymbol"] = cleanSymbol
+            }
+            db.collection("households").document(householdId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRentElectricityRule(
+        household: Household,
+        rentIncludesElectricity: Boolean,
+        fixedRentCents: Long,
+        allowRoommatesRentSplit: Boolean?,
+        rentBill: RecurringBill?,
+        currentMonthKey: String,
+        existingExpenses: List<Expense>,
+        actorId: String? = null
+    ): Result<Unit> {
+        val path = "households/${household.id}"
+        return try {
+            resolveActorId(actorId)
+            val isHomeowner = auth.currentUser != null
+            require(isHomeowner || household.allowRoommatesRentSplit) {
+                "Only the homeowner can change the Rent + Electricity rule."
+            }
+            require(fixedRentCents in 1L..100_000_000L) {
+                "Fixed house rent must be greater than $0.00."
+            }
+
+            val hhRef = db.collection("households").document(household.id)
+            val hhUpdates = mutableMapOf<String, Any>(
+                "rentIncludesElectricity" to rentIncludesElectricity,
+                "fixedRentCents" to fixedRentCents,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (isHomeowner && allowRoommatesRentSplit != null) {
+                hhUpdates["allowRoommatesRentSplit"] = allowRoommatesRentSplit
+            }
+
+            val batch = db.batch()
+            batch.update(hhRef, hhUpdates)
+
+            // Keep the fixed House Rent recurring bill (and this month's auto-posted rent if any) in sync
+            if (rentBill != null && rentBill.amountCents != fixedRentCents) {
+                val effectiveSplits = if (rentBill.splitTypeEnum() == SplitType.EQUAL && household.members.isNotEmpty()) {
+                    MonthlyLedgerCalculator.computeEqualSplits(fixedRentCents, household.members.keys.toList())
+                } else {
+                    rentBill.splits
+                }
+                batch.update(
+                    hhRef.collection("recurringBills").document(rentBill.id),
+                    mapOf(
+                        "amountCents" to fixedRentCents,
+                        "splits" to effectiveSplits,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+                val postedDocId = "rb_${rentBill.id}_${currentMonthKey.replace("-", "_")}".take(120)
+                if (existingExpenses.any { it.id == postedDocId }) {
+                    batch.update(
+                        hhRef.collection("expenses").document(postedDocId),
+                        mapOf(
+                            "totalCents" to fixedRentCents,
+                            "splits" to effectiveSplits,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -748,6 +868,170 @@ class HouseholdRepository(
         }
     }
 
+    /**
+     * Atomically splits a combined House Rent + Electricity bill into:
+     * 1. Fixed House Rent (skipped if already logged for monthKey to prevent duplicates)
+     * 2. Room Electricity (totalCents - fixedRentCents)
+     */
+    suspend fun saveCombinedRentAndElectricity(
+        household: Household,
+        merchant: String,
+        monthKey: String,
+        totalCents: Long,
+        fixedRentCents: Long,
+        paidByMemberId: String,
+        splitType: SplitType,
+        rentSplits: Map<String, Long>,
+        electricitySplits: Map<String, Long>,
+        note: String?,
+        receiptBase64: String?,
+        receiptDateLabel: String?,
+        receiptTimeLabel: String?,
+        receiptLocationLabel: String?,
+        receiptLatitude: Double?,
+        receiptLongitude: Double?,
+        rentBill: RecurringBill?,
+        rentAlreadyLoggedThisMonth: Boolean,
+        actorId: String? = null
+    ): Result<CombinedRentSaveResult> {
+        val path = "households/${household.id}/expenses"
+        return try {
+            val resolvedActor = resolveActorId(actorId)
+            val electricityCents = totalCents - fixedRentCents
+            require(fixedRentCents in 1L..100_000_000L) { "Fixed rent must be greater than $0.00." }
+            require(electricityCents in 1L..100_000_000L) {
+                "Total bill must be higher than fixed rent to split Room Electricity."
+            }
+            require(electricitySplits.isNotEmpty()) { "At least one roommate must share this bill." }
+
+            val hhRef = db.collection("households").document(household.id)
+            val sym = household.currencySymbol
+            val formattedTotal = MonthlyLedgerCalculator.formatMoney(totalCents, sym)
+            val formattedRent = MonthlyLedgerCalculator.formatMoney(fixedRentCents, sym)
+            val hasReceipt = !receiptBase64.isNullOrBlank()
+            val cleanMerchant = merchant.trim().take(120)
+            val extraNote = note?.trim()?.takeIf { it.isNotEmpty() }
+
+            val batch = db.batch()
+            val receiptTargetDocId: String
+
+            if (!rentAlreadyLoggedThisMonth) {
+                val rentDocId = if (rentBill != null) {
+                    "rb_${rentBill.id}_${monthKey.replace("-", "_")}".take(120)
+                } else {
+                    hhRef.collection("expenses").document().id
+                }
+                val rentRef = hhRef.collection("expenses").document(rentDocId)
+                val rentNote = listOfNotNull(
+                    "Fixed rent from $formattedTotal combined bill",
+                    extraNote
+                ).joinToString(" · ").take(300)
+
+                val rentPayload = mapOf<String, Any?>(
+                    "title" to (rentBill?.title?.ifBlank { "House Rent" } ?: "House Rent"),
+                    "merchant" to cleanMerchant,
+                    "category" to ExpenseCategory.HOUSE_RENT.name,
+                    "monthKey" to monthKey,
+                    "totalCents" to fixedRentCents,
+                    "paidByMemberId" to paidByMemberId,
+                    "splitType" to splitType.name,
+                    "splits" to rentSplits,
+                    "note" to rentNote,
+                    "hasReceipt" to hasReceipt,
+                    "receiptDateLabel" to receiptDateLabel?.take(80)?.takeIf { it.isNotBlank() },
+                    "receiptTimeLabel" to receiptTimeLabel?.take(40)?.takeIf { it.isNotBlank() },
+                    "receiptLocationLabel" to receiptLocationLabel?.take(160)?.takeIf { it.isNotBlank() },
+                    "receiptLatitude" to receiptLatitude,
+                    "receiptLongitude" to receiptLongitude,
+                    "recurringBillId" to rentBill?.id?.take(128),
+                    "billingPeriodKey" to if (rentBill != null) monthKey else null,
+                    "accessCode" to household.inviteCode,
+                    "memberUids" to household.memberUids,
+                    "createdByUid" to resolvedActor,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                batch.set(rentRef, rentPayload)
+
+                if (rentBill != null && rentBill.lastPostedPeriodKey != monthKey) {
+                    batch.update(
+                        hhRef.collection("recurringBills").document(rentBill.id),
+                        mapOf(
+                            "lastPostedPeriodKey" to monthKey,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                receiptTargetDocId = rentDocId
+            } else {
+                receiptTargetDocId = ""
+            }
+
+            // Always create Room Electricity remainder expense
+            val elecRef = hhRef.collection("expenses").document()
+            val attachReceiptToElec = hasReceipt && rentAlreadyLoggedThisMonth
+            val elecNote = listOfNotNull(
+                "Combined rent bill $formattedTotal − Fixed rent $formattedRent",
+                extraNote
+            ).joinToString(" · ").take(300)
+
+            val elecPayload = mapOf<String, Any?>(
+                "title" to "Room Electricity",
+                "merchant" to cleanMerchant,
+                "category" to ExpenseCategory.ELECTRICITY.name,
+                "monthKey" to monthKey,
+                "totalCents" to electricityCents,
+                "paidByMemberId" to paidByMemberId,
+                "splitType" to splitType.name,
+                "splits" to electricitySplits,
+                "note" to elecNote,
+                "hasReceipt" to attachReceiptToElec,
+                "receiptDateLabel" to receiptDateLabel?.take(80)?.takeIf { it.isNotBlank() },
+                "receiptTimeLabel" to receiptTimeLabel?.take(40)?.takeIf { it.isNotBlank() },
+                "receiptLocationLabel" to receiptLocationLabel?.take(160)?.takeIf { it.isNotBlank() },
+                "receiptLatitude" to receiptLatitude,
+                "receiptLongitude" to receiptLongitude,
+                "accessCode" to household.inviteCode,
+                "memberUids" to household.memberUids,
+                "createdByUid" to resolvedActor,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            batch.set(elecRef, elecPayload)
+
+            if (hasReceipt) {
+                val finalReceiptDocId = if (attachReceiptToElec) elecRef.id else receiptTargetDocId
+                val receiptRef = hhRef.collection("receipts").document(finalReceiptDocId)
+                batch.set(
+                    receiptRef,
+                    mapOf(
+                        "expenseId" to finalReceiptDocId,
+                        "imageBase64" to receiptBase64!!.take(540_000),
+                        "mimeType" to "image/jpeg",
+                        "accessCode" to household.inviteCode,
+                        "memberUids" to household.memberUids,
+                        "uploadedByUid" to resolvedActor,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            batch.commit().await()
+            Result.success(
+                CombinedRentSaveResult(
+                    rentAdded = !rentAlreadyLoggedThisMonth,
+                    rentCents = fixedRentCents,
+                    electricityCents = electricityCents
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteExpense(householdId: String, expense: Expense, actorId: String? = null): Result<Unit> {
         val path = "households/$householdId/expenses/${expense.id}"
         return try {
@@ -896,6 +1180,221 @@ class HouseholdRepository(
         }
     }
 
+    suspend fun updateRecurringBill(
+        household: Household,
+        billId: String,
+        title: String,
+        category: ExpenseCategory,
+        amountCents: Long,
+        frequency: BillFrequency,
+        dueDayOfMonth: Int,
+        paidByMemberId: String,
+        splitType: SplitType,
+        splits: Map<String, Long>,
+        autoPost: Boolean,
+        currentMonthKey: String,
+        existingExpenses: List<Expense> = emptyList(),
+        actorId: String? = null
+    ): Result<Unit> {
+        val path = "households/${household.id}/recurringBills/$billId"
+        return try {
+            resolveActorId(actorId)
+            val cleanTitle = title.trim().take(120)
+            require(cleanTitle.isNotEmpty()) { "Bill title is required." }
+            require(amountCents in 1L..100_000_000L) { "Bill amount must be positive." }
+
+            val hhRef = db.collection("households").document(household.id)
+            val billRef = hhRef.collection("recurringBills").document(billId)
+            val effectiveSplits = if (splitType == SplitType.EQUAL && household.members.isNotEmpty()) {
+                MonthlyLedgerCalculator.computeEqualSplits(amountCents, household.members.keys.toList())
+            } else {
+                splits
+            }
+
+            // Also sync the current month's auto-posted expense if it already exists in the live snapshot
+            val postedDocId = "rb_${billId}_${currentMonthKey.replace("-", "_")}".take(120)
+            val postedExpRef = hhRef.collection("expenses").document(postedDocId)
+            val postedExists = existingExpenses.any { it.id == postedDocId }
+
+            val batch = db.batch()
+            batch.update(
+                billRef,
+                mapOf(
+                    "title" to cleanTitle,
+                    "category" to category.name,
+                    "amountCents" to amountCents,
+                    "frequency" to frequency.name,
+                    "dueDayOfMonth" to dueDayOfMonth.coerceIn(1, 28),
+                    "paidByMemberId" to paidByMemberId,
+                    "splitType" to splitType.name,
+                    "splits" to effectiveSplits,
+                    "autoPost" to autoPost,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (postedExists) {
+                batch.update(
+                    postedExpRef,
+                    mapOf(
+                        "title" to cleanTitle,
+                        "category" to category.name,
+                        "totalCents" to amountCents,
+                        "paidByMemberId" to paidByMemberId,
+                        "splitType" to splitType.name,
+                        "splits" to effectiveSplits,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            if ((billId == "fixed_house_rent" || category == ExpenseCategory.HOUSE_RENT) &&
+                (auth.currentUser != null || household.allowRoommatesRentSplit)
+            ) {
+                batch.update(
+                    hhRef,
+                    mapOf(
+                        "fixedRentCents" to amountCents,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFixedBillsAutoPostDay(
+        household: Household,
+        bills: List<RecurringBill>,
+        dueDayOfMonth: Int,
+        actorId: String? = null
+    ): Result<Unit> {
+        val path = "households/${household.id}/recurringBills"
+        return try {
+            resolveActorId(actorId)
+            val safeDay = dueDayOfMonth.coerceIn(1, 28)
+            if (bills.isEmpty()) return Result.success(Unit)
+            val hhRef = db.collection("households").document(household.id)
+            val batch = db.batch()
+            bills.forEach { bill ->
+                batch.update(
+                    hhRef.collection("recurringBills").document(bill.id),
+                    mapOf(
+                        "dueDayOfMonth" to safeDay,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Ensures default fixed monthly bills — House Rent ($935.00) and Internet ($40.21) — exist
+     * for households created prior to default seeding or when restored from Bills/Settings.
+     */
+    suspend fun ensureDefaultFixedBills(
+        household: Household,
+        existingBills: List<RecurringBill>,
+        actorId: String? = null
+    ): Result<Int> {
+        val path = "households/${household.id}/recurringBills"
+        return try {
+            val resolvedActor = resolveActorId(actorId)
+            val allMemberIds = household.members.keys.toList()
+            if (allMemberIds.isEmpty()) return Result.success(0)
+
+            val defaultPayer = household.createdByUid.takeIf { it in household.members } ?: allMemberIds.first()
+            val hhRef = db.collection("households").document(household.id)
+            val batch = db.batch()
+            var createdCount = 0
+
+            val hasHouseRent = existingBills.any {
+                it.id == "fixed_house_rent" || it.categoryEnum() == ExpenseCategory.HOUSE_RENT
+            }
+            if (!hasHouseRent) {
+                val rentRef = hhRef.collection("recurringBills").document("fixed_house_rent")
+                val alreadyOnServer = runCatching { rentRef.get().await().exists() }.getOrDefault(false)
+                if (!alreadyOnServer) {
+                    val rentSplits = MonthlyLedgerCalculator.computeEqualSplits(93_500L, allMemberIds)
+                    batch.set(
+                        rentRef,
+                        mapOf(
+                            "title" to "House Rent",
+                            "category" to ExpenseCategory.HOUSE_RENT.name,
+                            "amountCents" to 93_500L,
+                            "frequency" to BillFrequency.MONTHLY.name,
+                            "dueDayOfMonth" to 1,
+                            "paidByMemberId" to defaultPayer,
+                            "splitType" to SplitType.EQUAL.name,
+                            "splits" to rentSplits,
+                            "autoPost" to true,
+                            "active" to true,
+                            "accessCode" to household.inviteCode,
+                            "memberUids" to household.memberUids,
+                            "createdByUid" to resolvedActor,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    createdCount++
+                }
+            }
+
+            val hasInternet = existingBills.any {
+                it.id == "fixed_internet" || it.categoryEnum() == ExpenseCategory.INTERNET
+            }
+            if (!hasInternet) {
+                val internetRef = hhRef.collection("recurringBills").document("fixed_internet")
+                val alreadyOnServer = runCatching { internetRef.get().await().exists() }.getOrDefault(false)
+                if (!alreadyOnServer) {
+                    val internetSplits = MonthlyLedgerCalculator.computeEqualSplits(4_021L, allMemberIds)
+                    batch.set(
+                        internetRef,
+                        mapOf(
+                            "title" to "Internet",
+                            "category" to ExpenseCategory.INTERNET.name,
+                            "amountCents" to 4_021L,
+                            "frequency" to BillFrequency.MONTHLY.name,
+                            "dueDayOfMonth" to 1,
+                            "paidByMemberId" to defaultPayer,
+                            "splitType" to SplitType.EQUAL.name,
+                            "splits" to internetSplits,
+                            "autoPost" to true,
+                            "active" to true,
+                            "accessCode" to household.inviteCode,
+                            "memberUids" to household.memberUids,
+                            "createdByUid" to resolvedActor,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    createdCount++
+                }
+            }
+
+            if (createdCount > 0) {
+                batch.commit().await()
+            }
+            Result.success(createdCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun toggleRecurringBill(
         householdId: String,
         billId: String,
@@ -940,12 +1439,14 @@ class HouseholdRepository(
 
     /**
      * Posts a recurring bill for the given monthKey idempotently using a deterministic document ID.
+     * Uses the live in-memory expenses snapshot to avoid calling get() on non-existent docs.
      */
     suspend fun postRecurringBillForPeriod(
         household: Household,
         bill: RecurringBill,
         monthKey: String,
         periodKey: String = monthKey,
+        existingExpenses: List<Expense> = emptyList(),
         actorId: String? = null
     ): Result<Unit> {
         val docId = "rb_${bill.id}_${periodKey.replace("-", "_")}".take(120)
@@ -954,8 +1455,19 @@ class HouseholdRepository(
             val resolvedActor = resolveActorId(actorId)
             val hhRef = db.collection("households").document(household.id)
             val expRef = hhRef.collection("expenses").document(docId)
-            val existing = expRef.get().await()
-            if (existing.exists()) {
+
+            val alreadyInLedger = existingExpenses.any {
+                it.id == docId || (it.recurringBillId == bill.id && it.monthKey == monthKey)
+            }
+            if (alreadyInLedger) {
+                if (bill.lastPostedPeriodKey != periodKey) {
+                    hhRef.collection("recurringBills").document(bill.id).update(
+                        mapOf(
+                            "lastPostedPeriodKey" to periodKey,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
                 return Result.success(Unit)
             }
 

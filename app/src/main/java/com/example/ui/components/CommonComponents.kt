@@ -18,8 +18,10 @@ import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -57,6 +59,37 @@ fun categoryAccentColor(category: ExpenseCategory): Color = when (category) {
     ExpenseCategory.FOOD_GROCERIES -> Violet600
     ExpenseCategory.OTHER -> Slate600
 }
+
+@Composable
+fun ledgerChoiceChipColors(
+    selectedAccent: Color = MaterialTheme.colorScheme.primary,
+    selectedContentColor: Color = if (selectedAccent == MaterialTheme.colorScheme.primary) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        Color.White
+    }
+): SelectableChipColors = FilterChipDefaults.filterChipColors(
+    containerColor = MaterialTheme.colorScheme.surface,
+    labelColor = MaterialTheme.colorScheme.onSurface,
+    iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    selectedContainerColor = selectedAccent,
+    selectedLabelColor = selectedContentColor,
+    selectedLeadingIconColor = selectedContentColor,
+    selectedTrailingIconColor = selectedContentColor
+)
+
+@Composable
+fun ledgerChoiceChipBorder(
+    selected: Boolean,
+    selectedAccent: Color = MaterialTheme.colorScheme.primary
+): BorderStroke = FilterChipDefaults.filterChipBorder(
+    enabled = true,
+    selected = selected,
+    borderColor = MaterialTheme.colorScheme.outlineVariant,
+    selectedBorderColor = selectedAccent,
+    borderWidth = 1.dp,
+    selectedBorderWidth = 1.5.dp
+)
 
 fun parseHexColor(hex: String, fallback: Color = Emerald600): Color {
     return try {

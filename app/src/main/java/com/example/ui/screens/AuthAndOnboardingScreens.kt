@@ -316,11 +316,6 @@ fun AuthScreen(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                     }
-                    Text(
-                        text = "Sign in once with Google to create your home, set fixed rent & internet bills, and generate a Homeowner Code for your roommates.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     OutlinedButton(
                         onClick = {
                             errorMessage = null

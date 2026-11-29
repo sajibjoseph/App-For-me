@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocationOn
@@ -36,12 +37,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,7 +70,10 @@ import com.example.data.model.Household
 import com.example.data.model.SplitType
 import com.example.domain.MonthlyLedgerCalculator
 import com.example.ui.components.LedgerCard
+import com.example.ui.components.categoryAccentColor
 import com.example.ui.components.categoryIcon
+import com.example.ui.components.ledgerChoiceChipBorder
+import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountCompact
 import com.example.ui.theme.MonoAmountMedium
 import com.example.ui.theme.RoomLedgerThemeTokens
@@ -80,7 +86,7 @@ import java.io.File
 fun AddExpenseSheetContent(
     household: Household,
     viewModel: AddExpenseViewModel,
-    onSaved: () -> Unit,
+    onSaved: (String) -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
@@ -365,11 +371,25 @@ fun AddExpenseSheetContent(
         }
 
         // Amount Input (supports inline math like 6+6.5 from their sheet!)
+        val isCombinedRentMode = state.isRentElectricitySplitApplicable && state.splitRentAndElectricity
         OutlinedTextField(
             value = state.amountInput,
             onValueChange = viewModel::updateAmountInput,
-            label = { Text("Amount ($sym) — supports math like 6+6.5") },
-            placeholder = { Text("42.89") },
+            label = {
+                Text(
+                    if (isCombinedRentMode) "Total Rent + Electricity Bill ($sym)"
+                    else "Amount ($sym) — supports math like 6+6.5"
+                )
+            },
+            placeholder = {
+                Text(
+                    if (isCombinedRentMode) {
+                        MonthlyLedgerCalculator.formatMoney(state.fixedRentCents + 115_00L, "").trim()
+                    } else {
+                        "42.89"
+                    }
+                )
+            },
             textStyle = MonoAmountMedium,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
             singleLine = true,
@@ -405,10 +425,12 @@ fun AddExpenseSheetContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ExpenseCategory.entries.forEach { cat ->
+                    val isSelected = state.category == cat
+                    val accent = categoryAccentColor(cat)
                     FilterChip(
-                        selected = state.category == cat,
+                        selected = isSelected,
                         onClick = { viewModel.updateCategory(cat) },
-                        label = { Text(cat.label) },
+                        label = { Text(cat.label, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
                         leadingIcon = {
                             Icon(
                                 imageVector = categoryIcon(cat),
@@ -416,8 +438,130 @@ fun AddExpenseSheetContent(
                                 modifier = Modifier.size(16.dp)
                             )
                         },
+                        colors = ledgerChoiceChipColors(selectedAccent = accent),
+                        border = ledgerChoiceChipBorder(isSelected, selectedAccent = accent),
                         modifier = Modifier.testTag("choose_category_${cat.name.lowercase()}")
                     )
+                }
+            }
+        }
+
+        // Combined House Rent + Room Electricity Auto-Split Card
+        AnimatedVisibility(visible = state.isRentElectricitySplitApplicable) {
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Split Remainder as Room Electricity",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "House Rent stays fixed at ${MonthlyLedgerCalculator.formatMoney(state.fixedRentCents, sym)}; any extra goes to Room Electricity.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.splitRentAndElectricity,
+                            onCheckedChange = viewModel::toggleSplitRentAndElectricity,
+                            modifier = Modifier.testTag("split_rent_electricity_switch")
+                        )
+                    }
+
+                    if (state.splitRentAndElectricity) {
+                        val elecCents = state.electricityRemainderCents
+                        if (elecCents != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "House Rent (Fixed)",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            if (state.rentAlreadyLoggedThisMonth) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                                    shape = RoundedCornerShape(999.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Already logged",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = MonthlyLedgerCalculator.formatMoney(state.fixedRentCents, sym),
+                                            style = MonoAmountCompact.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Room Electricity (Rest)",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = MonthlyLedgerCalculator.formatMoney(elecCents, sym),
+                                            style = MonoAmountCompact.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    if (state.rentAlreadyLoggedThisMonth) {
+                                        Text(
+                                            text = "House Rent is already in ${MonthlyLedgerCalculator.formatMonthLabel(state.monthKey)} — only Room Electricity will be added so rent isn't duplicated.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Enter the total combined bill above ${MonthlyLedgerCalculator.formatMoney(state.fixedRentCents, sym)} to auto-calculate Room Electricity.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -448,10 +592,13 @@ fun AddExpenseSheetContent(
             Text(text = "Paid By", style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 members.forEach { member ->
+                    val isSelected = state.paidByMemberId == member.memberId
                     FilterChip(
-                        selected = state.paidByMemberId == member.memberId,
+                        selected = isSelected,
                         onClick = { viewModel.updatePaidBy(member.memberId) },
-                        label = { Text(member.name) }
+                        label = { Text(member.name, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                        colors = ledgerChoiceChipColors(),
+                        border = ledgerChoiceChipBorder(isSelected)
                     )
                 }
             }
@@ -462,10 +609,13 @@ fun AddExpenseSheetContent(
             Text(text = "Split Mode", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SplitType.entries.forEach { type ->
+                    val isSelected = state.splitType == type
                     FilterChip(
-                        selected = state.splitType == type,
+                        selected = isSelected,
                         onClick = { viewModel.updateSplitType(type) },
-                        label = { Text(type.label) },
+                        label = { Text(type.label, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
+                        colors = ledgerChoiceChipColors(),
+                        border = ledgerChoiceChipBorder(isSelected),
                         modifier = Modifier.testTag("split_mode_${type.name.lowercase()}")
                     )
                 }
@@ -486,7 +636,9 @@ fun AddExpenseSheetContent(
                             FilterChip(
                                 selected = isIncluded,
                                 onClick = { viewModel.toggleMemberInSplit(member.memberId) },
-                                label = { Text(member.name) }
+                                label = { Text(member.name, fontWeight = if (isIncluded) FontWeight.SemiBold else FontWeight.Normal) },
+                                colors = ledgerChoiceChipColors(),
+                                border = ledgerChoiceChipBorder(isIncluded)
                             )
                             if (isIncluded) {
                                 when (state.splitType) {
@@ -556,7 +708,16 @@ fun AddExpenseSheetContent(
                     strokeWidth = 2.dp
                 )
             } else {
-                Text("Save Expense", style = MaterialTheme.typography.labelLarge)
+                val elecCents = state.electricityRemainderCents
+                val ctaLabel = when {
+                    elecCents != null && state.rentAlreadyLoggedThisMonth ->
+                        "Save Room Electricity (${MonthlyLedgerCalculator.formatMoney(elecCents, sym)})"
+                    elecCents != null ->
+                        "Save Rent + Room Electricity"
+                    else ->
+                        "Save Expense"
+                }
+                Text(ctaLabel, style = MaterialTheme.typography.labelLarge)
             }
         }
 

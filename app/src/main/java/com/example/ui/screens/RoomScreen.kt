@@ -6,6 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,12 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,15 +61,23 @@ import com.example.domain.MonthlyLedgerCalculator
 import com.example.service.NotificationHelper
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.MemberAvatar
+import com.example.ui.components.ledgerChoiceChipBorder
+import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountHero
 import com.example.ui.theme.MonoAmountMedium
+import com.example.ui.theme.RoomLedgerThemeTokens
 import com.example.viewmodel.HouseholdUiState
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
+private val ROOM_CURRENCY_CHOICES = listOf("$", "€", "£", "৳", "₹", "C$")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RoomScreen(
     state: HouseholdUiState.Ready,
+    onUpdateHouseholdSettings: (name: String, currencySymbol: String) -> Unit,
     onAddRoommate: (name: String, openingBalanceCents: Long) -> Unit,
     onUpdateRoommate: (memberId: String, name: String, openingBalanceCents: Long) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
@@ -80,6 +92,7 @@ fun RoomScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var editingMember by remember { mutableStateOf<RoommateEntry?>(null) }
+    var showEditHouseholdDialog by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -99,6 +112,48 @@ fun RoomScreen(
                 text = "Room & Settings",
                 style = MaterialTheme.typography.headlineSmall
             )
+        }
+
+        // Household Name & Currency Card
+        item {
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.household.name,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Currency: ${state.household.currencySymbol} · ${members.size} roommates",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (state.isHomeowner) {
+                        IconButton(
+                            onClick = { showEditHouseholdDialog = true },
+                            modifier = Modifier.testTag("room_edit_household_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit household name and currency",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Shareable Homeowner Code Card
@@ -351,6 +406,75 @@ fun RoomScreen(
             }
         )
     }
+
+    if (showEditHouseholdDialog) {
+        HouseholdSettingsDialog(
+            initialName = state.household.name,
+            initialCurrency = state.household.currencySymbol,
+            onDismiss = { showEditHouseholdDialog = false },
+            onSave = { name, currency ->
+                onUpdateHouseholdSettings(name, currency)
+                showEditHouseholdDialog = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HouseholdSettingsDialog(
+    initialName: String,
+    initialCurrency: String,
+    onDismiss: () -> Unit,
+    onSave: (String, String) -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var currency by remember { mutableStateOf(initialCurrency) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Household Settings") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(60) },
+                    label = { Text("Household / Room Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Currency Symbol", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ROOM_CURRENCY_CHOICES.forEach { option ->
+                        val isSelected = currency == option
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { currency = option },
+                            label = { Text(option, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal) },
+                            colors = ledgerChoiceChipColors(),
+                            border = ledgerChoiceChipBorder(isSelected)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name.trim(), currency) },
+                enabled = name.trim().isNotEmpty()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable
@@ -363,10 +487,12 @@ private fun RoommateEditorDialog(
     onSave: (String, Long) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
+    var owesPositive by remember { mutableStateOf(initialOpeningCents >= 0L) }
     var openingText by remember {
+        val absVal = abs(initialOpeningCents)
         mutableStateOf(
-            if (initialOpeningCents == 0L) "0"
-            else String.format(Locale.US, "%.2f", initialOpeningCents / 100.0)
+            if (absVal == 0L) ""
+            else String.format(Locale.US, "%.2f", absVal / 100.0)
         )
     }
 
@@ -383,15 +509,36 @@ private fun RoommateEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text(
+                    text = "Last Month Pending Balance",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = owesPositive,
+                        onClick = { owesPositive = true },
+                        label = { Text("Owes (+)", fontWeight = if (owesPositive) FontWeight.SemiBold else FontWeight.Normal) },
+                        colors = ledgerChoiceChipColors(selectedAccent = RoomLedgerThemeTokens.extended.negative),
+                        border = ledgerChoiceChipBorder(owesPositive, selectedAccent = RoomLedgerThemeTokens.extended.negative)
+                    )
+                    FilterChip(
+                        selected = !owesPositive,
+                        onClick = { owesPositive = false },
+                        label = { Text("Owed (-)", fontWeight = if (!owesPositive) FontWeight.SemiBold else FontWeight.Normal) },
+                        colors = ledgerChoiceChipColors(selectedAccent = RoomLedgerThemeTokens.extended.positive),
+                        border = ledgerChoiceChipBorder(!owesPositive, selectedAccent = RoomLedgerThemeTokens.extended.positive)
+                    )
+                }
                 OutlinedTextField(
                     value = openingText,
                     onValueChange = { openingText = it },
-                    label = { Text("Starting Last Month Balance ($currencySymbol)") },
+                    label = { Text("Amount ($currencySymbol)") },
+                    placeholder = { Text("0.00") },
                     supportingText = {
-                        Text("Optional migration balance from your sheet (+ owes, - is owed).")
+                        Text("Optional carryover from before using the app.")
                     },
                     textStyle = MonoAmountMedium,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -400,8 +547,9 @@ private fun RoommateEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val parsed = ((openingText.trim().toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
-                    onSave(name.trim(), parsed)
+                    val absCents = ((openingText.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0) * 100.0).roundToLong()
+                    val signedCents = if (owesPositive) absCents else -absCents
+                    onSave(name.trim(), signedCents)
                 },
                 enabled = name.trim().isNotEmpty()
             ) {

@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import java.util.Calendar
 
 private const val TAG = "HouseholdVM"
+private val MONTH_KEY_REGEX = Regex("^20\\d{2}-(0[1-9]|1[0-2])$")
 
 sealed interface ActiveSession {
     val actorId: String
@@ -72,6 +73,9 @@ sealed interface HouseholdUiState {
         val household: Household,
         val currentMemberId: String,
         val selectedMonthKey: String,
+        val availableMonthKeys: List<String>,
+        val canGoPreviousMonth: Boolean,
+        val canGoNextMonth: Boolean,
         val summary: MonthlySheetSummary,
         val allExpenses: List<Expense>,
         val allSettlements: List<Settlement>,
@@ -111,6 +115,7 @@ class HouseholdViewModel(
 
     private val notifiedNudgeIds = mutableSetOf<String>()
     private val autoPostedKeys = mutableSetOf<String>()
+    private val seededDefaultBillsHouseholds = mutableSetOf<String>()
 
     init {
         if (activeSession is ActiveSession.Homeowner) {
@@ -210,12 +215,26 @@ class HouseholdViewModel(
                 HouseholdUiState.Error("This household is no longer available. Ask your homeowner for a fresh code.")
             }
         } else {
+            val currentMonth = MonthlyLedgerCalculator.currentMonthKey()
+            val availableMonthKeys = buildSet {
+                add(currentMonth)
+                expenses.forEach { exp ->
+                    if (MONTH_KEY_REGEX.matches(exp.monthKey)) add(exp.monthKey)
+                }
+                settlements.forEach { s ->
+                    if (MONTH_KEY_REGEX.matches(s.monthKey)) add(s.monthKey)
+                }
+            }.sorted()
+
+            val effectiveMonthKey = if (monthKey in availableMonthKeys) monthKey else currentMonth
+            val selectedIndex = availableMonthKeys.indexOf(effectiveMonthKey)
+
             val currentMemberId = fixedMemberId ?: household.memberIdForUid(activeSession.actorId)
             val summary = MonthlyLedgerCalculator.calculateMonthlySheet(
                 household = household,
                 allExpenses = expenses,
                 allSettlements = settlements,
-                selectedMonthKey = monthKey
+                selectedMonthKey = effectiveMonthKey
             )
             val activeNudges = nudges
                 .filter { !it.acknowledged }
@@ -237,7 +256,10 @@ class HouseholdViewModel(
                 userProfile = profile,
                 household = household,
                 currentMemberId = currentMemberId,
-                selectedMonthKey = monthKey,
+                selectedMonthKey = effectiveMonthKey,
+                availableMonthKeys = availableMonthKeys,
+                canGoPreviousMonth = selectedIndex > 0,
+                canGoNextMonth = selectedIndex in 0 until availableMonthKeys.lastIndex,
                 summary = summary,
                 allExpenses = expenses,
                 allSettlements = settlements,
@@ -273,7 +295,18 @@ class HouseholdViewModel(
             }
         }
 
-        // Auto-post due fixed recurring bills (e.g., House Rent $935, Internet $40.21) idempotently
+        // Backfill default fixed bills (House Rent $935.00 & Internet $40.21) once for existing households with no bills
+        if (bills.isEmpty() && seededDefaultBillsHouseholds.add(household.id)) {
+            viewModelScope.launch {
+                repository.ensureDefaultFixedBills(
+                    household = household,
+                    existingBills = bills,
+                    actorId = activeSession.actorId
+                )
+            }
+        }
+
+        // Auto-post due fixed recurring bills (e.g., House Rent $935, Internet $40.21) idempotently on/after their monthly day
         val currentMonth = MonthlyLedgerCalculator.currentMonthKey()
         val todayDay = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
         bills.filter { it.active && it.autoPost && todayDay >= it.dueDayOfMonth && it.lastPostedPeriodKey != currentMonth }
@@ -286,6 +319,7 @@ class HouseholdViewModel(
                             bill = bill,
                             monthKey = currentMonth,
                             periodKey = currentMonth,
+                            existingExpenses = expenses,
                             actorId = activeSession.actorId
                         )
                     }
@@ -311,15 +345,26 @@ class HouseholdViewModel(
     }
 
     fun selectPreviousMonth() {
-        _selectedMonthKey.value = MonthlyLedgerCalculator.shiftMonthKey(_selectedMonthKey.value, -1)
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        val idx = ready.availableMonthKeys.indexOf(ready.selectedMonthKey)
+        if (idx > 0) {
+            _selectedMonthKey.value = ready.availableMonthKeys[idx - 1]
+        }
     }
 
     fun selectNextMonth() {
-        _selectedMonthKey.value = MonthlyLedgerCalculator.shiftMonthKey(_selectedMonthKey.value, 1)
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        val idx = ready.availableMonthKeys.indexOf(ready.selectedMonthKey)
+        if (idx in 0 until ready.availableMonthKeys.lastIndex) {
+            _selectedMonthKey.value = ready.availableMonthKeys[idx + 1]
+        }
     }
 
     fun selectMonth(monthKey: String) {
-        _selectedMonthKey.value = monthKey
+        val ready = uiState.value as? HouseholdUiState.Ready
+        if (ready == null || monthKey in ready.availableMonthKeys) {
+            _selectedMonthKey.value = monthKey
+        }
     }
 
     fun createHousehold(roomName: String, roommatesCsv: String, currencySymbol: String = "$") {
@@ -386,6 +431,76 @@ class HouseholdViewModel(
                 _snackbarEvents.tryEmit("Updated roommate profile.")
             }.onFailure {
                 _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to update roommate.")
+            }
+        }
+    }
+
+    fun updateHouseholdSettings(newName: String, currencySymbol: String) {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        if (!ready.isHomeowner) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.updateHouseholdSettings(ready.household.id, newName, currencySymbol)
+            _isActionBusy.value = false
+            res.onSuccess {
+                _snackbarEvents.tryEmit("Household settings saved.")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to save household settings.")
+            }
+        }
+    }
+
+    fun updateRentElectricityRule(
+        rentIncludesElectricity: Boolean,
+        fixedRentCents: Long,
+        allowRoommatesRentSplit: Boolean?
+    ) {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        if (!ready.isHomeowner && !ready.household.allowRoommatesRentSplit) {
+            _snackbarEvents.tryEmit("Only the homeowner can edit the Rent + Electricity rule.")
+            return
+        }
+        val rentBill = ready.recurringBills.firstOrNull {
+            it.id == "fixed_house_rent" || it.categoryEnum() == ExpenseCategory.HOUSE_RENT
+        }
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.updateRentElectricityRule(
+                household = ready.household,
+                rentIncludesElectricity = rentIncludesElectricity,
+                fixedRentCents = fixedRentCents,
+                allowRoommatesRentSplit = if (ready.isHomeowner) allowRoommatesRentSplit else null,
+                rentBill = rentBill,
+                currentMonthKey = ready.selectedMonthKey,
+                existingExpenses = ready.allExpenses,
+                actorId = activeSession.actorId
+            )
+            _isActionBusy.value = false
+            res.onSuccess {
+                val rentFormatted = MonthlyLedgerCalculator.formatMoney(fixedRentCents, ready.household.currencySymbol)
+                val msg = if (rentIncludesElectricity) {
+                    "Rent + Electricity rule saved: Fixed Rent $rentFormatted, remainder goes to Room Electricity."
+                } else {
+                    "Rent + Electricity auto-split turned off (Fixed Rent $rentFormatted)."
+                }
+                _snackbarEvents.tryEmit(msg)
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to save Rent + Electricity rule.")
+            }
+        }
+    }
+
+    fun updateAllOpeningBalances(openingBalancesByMemberId: Map<String, Long>) {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        if (!ready.isHomeowner) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.updateAllOpeningBalances(ready.household, openingBalancesByMemberId)
+            _isActionBusy.value = false
+            res.onSuccess {
+                _snackbarEvents.tryEmit("Last month pending balances updated.")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to update pending balances.")
             }
         }
     }
@@ -540,6 +655,88 @@ class HouseholdViewModel(
         }
     }
 
+    fun updateRecurringBill(
+        billId: String,
+        title: String,
+        category: ExpenseCategory,
+        amountCents: Long,
+        frequency: BillFrequency,
+        dueDayOfMonth: Int,
+        paidByMemberId: String,
+        splitType: SplitType,
+        splits: Map<String, Long>,
+        autoPost: Boolean
+    ) {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.updateRecurringBill(
+                household = ready.household,
+                billId = billId,
+                title = title,
+                category = category,
+                amountCents = amountCents,
+                frequency = frequency,
+                dueDayOfMonth = dueDayOfMonth,
+                paidByMemberId = paidByMemberId,
+                splitType = splitType,
+                splits = splits,
+                autoPost = autoPost,
+                currentMonthKey = ready.selectedMonthKey,
+                existingExpenses = ready.allExpenses,
+                actorId = activeSession.actorId
+            )
+            _isActionBusy.value = false
+            res.onSuccess {
+                _snackbarEvents.tryEmit("Updated '$title' (${MonthlyLedgerCalculator.formatMoney(amountCents, ready.household.currencySymbol)}).")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to update bill.")
+            }
+        }
+    }
+
+    fun updateFixedBillsAutoPostDay(dueDayOfMonth: Int) {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        val safeDay = dueDayOfMonth.coerceIn(1, 28)
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.updateFixedBillsAutoPostDay(
+                household = ready.household,
+                bills = ready.recurringBills,
+                dueDayOfMonth = safeDay,
+                actorId = activeSession.actorId
+            )
+            _isActionBusy.value = false
+            res.onSuccess {
+                _snackbarEvents.tryEmit("Fixed bills will auto-add on day $safeDay of every month.")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to update bill auto-add date.")
+            }
+        }
+    }
+
+    fun restoreDefaultFixedBills() {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.ensureDefaultFixedBills(
+                household = ready.household,
+                existingBills = ready.recurringBills,
+                actorId = activeSession.actorId
+            )
+            _isActionBusy.value = false
+            res.onSuccess { count ->
+                if (count > 0) {
+                    _snackbarEvents.tryEmit("Added fixed House Rent ($935.00) & Internet ($40.21) bills.")
+                } else {
+                    _snackbarEvents.tryEmit("House Rent and Internet bills are already set up.")
+                }
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to add fixed bills.")
+            }
+        }
+    }
+
     fun toggleRecurringBill(bill: RecurringBill, active: Boolean) {
         val ready = uiState.value as? HouseholdUiState.Ready ?: return
         viewModelScope.launch {
@@ -566,6 +763,7 @@ class HouseholdViewModel(
                 bill = bill,
                 monthKey = ready.selectedMonthKey,
                 periodKey = ready.selectedMonthKey,
+                existingExpenses = ready.allExpenses,
                 actorId = activeSession.actorId
             )
             _isActionBusy.value = false

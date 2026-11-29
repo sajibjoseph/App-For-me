@@ -354,9 +354,170 @@ test("3. Security isolation: unauthenticated outsiders & wrong codes are strictl
     })
   );
 
-  // Signed-in outsider cannot read homeowner's household or expenses
+  // Signed-in outsider cannot read homeowner's household or expenses (existing or non-existent)
   await assertFails(outsiderDb.collection("households").doc(HOUSEHOLD_ID).get());
   await assertFails(
     outsiderDb.collection("households").doc(HOUSEHOLD_ID).collection("expenses").doc("exp_rent").get()
   );
+  await assertFails(
+    outsiderDb.collection("households").doc(HOUSEHOLD_ID).collection("expenses").doc("rb_nonexistent_2026_11").get()
+  );
 });
+
+test("4. Posting recurring bills (House Rent & Internet) and changing monthly auto-add day succeeds", async () => {
+  const homeownerDb = testEnv.authenticatedContext(HOMEOWNER_UID).firestore(DATABASE_ID);
+
+  const setup = homeownerDb.batch();
+  setup.set(homeownerDb.collection("households").doc(HOUSEHOLD_ID), {
+    name: "MARFA",
+    inviteCode: HOMEOWNER_CODE,
+    currencySymbol: "$",
+    memberUids: [HOMEOWNER_UID],
+    members: {
+      [HOMEOWNER_UID]: { name: "Sajib", avatarColorHex: "#059669", openingBalanceCents: 0, linkedUid: HOMEOWNER_UID },
+      [ROOMMATE_ALIF_ID]: { name: "Alif", avatarColorHex: "#0284C7", openingBalanceCents: 0, linkedUid: "" },
+    },
+    createdByUid: HOMEOWNER_UID,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  });
+  setup.set(homeownerDb.collection("inviteCodes").doc(HOMEOWNER_CODE), {
+    code: HOMEOWNER_CODE,
+    householdId: HOUSEHOLD_ID,
+    householdName: "MARFA",
+    createdByUid: HOMEOWNER_UID,
+    createdAt: pastTime(),
+  });
+  await assertSucceeds(setup.commit());
+
+  const hhRef = homeownerDb.collection("households").doc(HOUSEHOLD_ID);
+  const rentBillRef = hhRef.collection("recurringBills").doc("fixed_house_rent");
+  await assertSucceeds(
+    rentBillRef.set({
+      title: "House Rent",
+      category: "HOUSE_RENT",
+      amountCents: 93500,
+      frequency: "MONTHLY",
+      dueDayOfMonth: 1,
+      paidByMemberId: HOMEOWNER_UID,
+      splitType: "EQUAL",
+      splits: { [HOMEOWNER_UID]: 46750, [ROOMMATE_ALIF_ID]: 46750 },
+      autoPost: true,
+      active: true,
+      accessCode: HOMEOWNER_CODE,
+      memberUids: [HOMEOWNER_UID],
+      createdByUid: HOMEOWNER_UID,
+      createdAt: pastTime(),
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Checking non-existent posted expense doc succeeds for homeowner
+  const postedExpRef = hhRef.collection("expenses").doc("rb_fixed_house_rent_2026_11");
+  const snap = await assertSucceeds(postedExpRef.get());
+  assert.equal(snap.exists, false);
+
+  // Posting the recurring bill + updating lastPostedPeriodKey in one batch succeeds
+  const postBatch = homeownerDb.batch();
+  postBatch.set(postedExpRef, {
+    title: "House Rent",
+    merchant: "Recurring Bill",
+    category: "HOUSE_RENT",
+    monthKey: "2026-11",
+    totalCents: 93500,
+    paidByMemberId: HOMEOWNER_UID,
+    splitType: "EQUAL",
+    splits: { [HOMEOWNER_UID]: 46750, [ROOMMATE_ALIF_ID]: 46750 },
+    note: "Auto-split (Monthly)",
+    hasReceipt: false,
+    recurringBillId: "fixed_house_rent",
+    billingPeriodKey: "2026-11",
+    accessCode: HOMEOWNER_CODE,
+    memberUids: [HOMEOWNER_UID],
+    createdByUid: HOMEOWNER_UID,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  });
+  postBatch.update(rentBillRef, {
+    lastPostedPeriodKey: "2026-11",
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(postBatch.commit());
+
+  // Updating monthly auto-add day (e.g., to 5th of the month) succeeds
+  await assertSucceeds(
+    rentBillRef.update({
+      dueDayOfMonth: 5,
+      updatedAt: pastTime(),
+    })
+  );
+});
+
+test("5. Rent + Electricity auto-split rule settings work for homeowner and roommates when enabled", async () => {
+  const homeownerDb = testEnv.authenticatedContext(HOMEOWNER_UID).firestore(DATABASE_ID);
+  const roommateDb = testEnv.unauthenticatedContext().firestore(DATABASE_ID);
+
+  const setup = homeownerDb.batch();
+  setup.set(homeownerDb.collection("households").doc(HOUSEHOLD_ID), {
+    name: "MARFA",
+    inviteCode: HOMEOWNER_CODE,
+    currencySymbol: "$",
+    memberUids: [HOMEOWNER_UID],
+    members: {
+      [HOMEOWNER_UID]: { name: "Sajib", avatarColorHex: "#059669", openingBalanceCents: 0, linkedUid: HOMEOWNER_UID },
+      [ROOMMATE_ALIF_ID]: { name: "Alif", avatarColorHex: "#0284C7", openingBalanceCents: 0, linkedUid: "" },
+    },
+    rentIncludesElectricity: true,
+    fixedRentCents: 93500,
+    allowRoommatesRentSplit: true,
+    createdByUid: HOMEOWNER_UID,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  });
+  setup.set(homeownerDb.collection("inviteCodes").doc(HOMEOWNER_CODE), {
+    code: HOMEOWNER_CODE,
+    householdId: HOUSEHOLD_ID,
+    householdName: "MARFA",
+    createdByUid: HOMEOWNER_UID,
+    createdAt: pastTime(),
+  });
+  await assertSucceeds(setup.commit());
+
+  const hhRefOwner = homeownerDb.collection("households").doc(HOUSEHOLD_ID);
+  const hhRefRoommate = roommateDb.collection("households").doc(HOUSEHOLD_ID);
+
+  // Roommate can adjust fixedRentCents & rentIncludesElectricity when allowRoommatesRentSplit == true
+  await assertSucceeds(
+    hhRefRoommate.update({
+      rentIncludesElectricity: true,
+      fixedRentCents: 95000,
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Roommate cannot modify allowRoommatesRentSplit itself
+  await assertFails(
+    hhRefRoommate.update({
+      allowRoommatesRentSplit: false,
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Homeowner disables roommate access to Rent + Electricity rule
+  await assertSucceeds(
+    hhRefOwner.update({
+      allowRoommatesRentSplit: false,
+      fixedRentCents: 93500,
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Roommate is now blocked from changing fixedRentCents
+  await assertFails(
+    hhRefRoommate.update({
+      fixedRentCents: 96000,
+      updatedAt: pastTime(),
+    })
+  );
+});
+

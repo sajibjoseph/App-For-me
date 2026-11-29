@@ -77,6 +77,8 @@ import com.example.R
 import com.example.core.RoommateSessionStore
 import com.example.core.authStateFlow
 import com.example.core.signOutSafely
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.RecurringBill
 import com.example.data.repository.HouseholdRepository
 import com.example.service.BillReminderWorker
 import com.example.service.NotificationHelper
@@ -86,7 +88,10 @@ import com.example.ui.screens.BillsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.HouseholdOnboardingScreen
+import com.example.ui.screens.LastMonthBalancesDialog
+import com.example.ui.screens.RecurringBillEditorSheet
 import com.example.ui.screens.RoomScreen
+import com.example.ui.screens.SettingsSheetContent
 import com.example.viewmodel.ActiveSession
 import com.example.viewmodel.AddExpenseViewModel
 import com.example.viewmodel.HouseholdUiState
@@ -218,6 +223,10 @@ private fun ActiveHouseholdHost(
     val isBusy by householdViewModel.isActionBusy.collectAsStateWithLifecycle()
     val receiptViewerState by householdViewModel.receiptViewerState.collectAsStateWithLifecycle()
     var showAddExpenseSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showAddFixedBillFromSettings by remember { mutableStateOf(false) }
+    var editingBillFromSettings by remember { mutableStateOf<RecurringBill?>(null) }
+    var showLastMonthBalancesDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         householdViewModel.snackbarEvents.collect { msg ->
@@ -294,14 +303,20 @@ private fun ActiveHouseholdHost(
             val backStackEntry by navController.currentBackStackEntryAsState()
             val currentRoute = backStackEntry?.destination?.route ?: TopDestination.HOME.route
 
-            val openAddExpense = {
+            val openAddExpenseWithCategory: (ExpenseCategory) -> Unit = { initialCategory ->
                 addExpenseViewModel.resetForHousehold(
                     household = current.household,
                     currentMemberId = current.currentMemberId,
-                    monthKey = current.selectedMonthKey
+                    monthKey = current.selectedMonthKey,
+                    isHomeowner = current.isHomeowner,
+                    recurringBills = current.recurringBills,
+                    existingExpenses = current.allExpenses,
+                    initialCategory = initialCategory
                 )
                 showAddExpenseSheet = true
             }
+            val openAddExpense = { openAddExpenseWithCategory(ExpenseCategory.FOOD_GROCERIES) }
+            val openCombinedRentElectricity = { openAddExpenseWithCategory(ExpenseCategory.HOUSE_RENT) }
 
             val navigateTab: (TopDestination) -> Unit = { dest ->
                 navController.navigate(dest.route) {
@@ -429,6 +444,7 @@ private fun ActiveHouseholdHost(
                                         receiptViewerState = receiptViewerState,
                                         onPreviousMonth = householdViewModel::selectPreviousMonth,
                                         onNextMonth = householdViewModel::selectNextMonth,
+                                        onSelectMonth = householdViewModel::selectMonth,
                                         onShareMonthlySheet = {
                                             val text = householdViewModel.buildShareSheetText()
                                             if (!text.isNullOrBlank()) {
@@ -439,6 +455,8 @@ private fun ActiveHouseholdHost(
                                                 context.startActivity(Intent.createChooser(sendIntent, "Share Monthly Sheet"))
                                             }
                                         },
+                                        onOpenSettings = { showSettingsSheet = true },
+                                        onEditLastMonthBalances = { showLastMonthBalancesDialog = true },
                                         onInspectExpense = householdViewModel::loadReceiptForExpense,
                                         onDismissExpenseDetail = householdViewModel::clearReceiptViewer,
                                         onDeleteExpense = householdViewModel::deleteExpense,
@@ -462,14 +480,18 @@ private fun ActiveHouseholdHost(
                                     BillsScreen(
                                         state = current,
                                         onSaveRecurringBill = householdViewModel::saveRecurringBill,
+                                        onUpdateRecurringBill = householdViewModel::updateRecurringBill,
+                                        onRestoreDefaultBills = householdViewModel::restoreDefaultFixedBills,
                                         onToggleBill = householdViewModel::toggleRecurringBill,
                                         onDeleteBill = householdViewModel::deleteRecurringBill,
-                                        onPostBillNow = householdViewModel::postRecurringBillNow
+                                        onPostBillNow = householdViewModel::postRecurringBillNow,
+                                        onLogCombinedRentElectricity = openCombinedRentElectricity
                                     )
                                 }
                                 composable(TopDestination.ROOM.route) {
                                     RoomScreen(
                                         state = current,
+                                        onUpdateHouseholdSettings = householdViewModel::updateHouseholdSettings,
                                         onAddRoommate = householdViewModel::addRoommate,
                                         onUpdateRoommate = householdViewModel::updateRoommate,
                                         onToggleNotifications = householdViewModel::setNotificationsEnabled,
@@ -506,15 +528,134 @@ private fun ActiveHouseholdHost(
                     AddExpenseSheetContent(
                         household = current.household,
                         viewModel = addExpenseViewModel,
-                        onSaved = {
+                        onSaved = { message ->
                             showAddExpenseSheet = false
                             scope.launch {
-                                snackbarHostState.showSnackbar("Expense saved to ${current.summary.monthLabel} ledger.")
+                                snackbarHostState.showSnackbar(message)
                             }
                         },
                         onCancel = { showAddExpenseSheet = false }
                     )
                 }
+            }
+
+            if (showSettingsSheet) {
+                val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = { showSettingsSheet = false },
+                    sheetState = settingsSheetState,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    SettingsSheetContent(
+                        state = current,
+                        onUpdateHouseholdSettings = householdViewModel::updateHouseholdSettings,
+                        onUpdateRentElectricityRule = householdViewModel::updateRentElectricityRule,
+                        onLogCombinedRentElectricity = {
+                            showSettingsSheet = false
+                            openCombinedRentElectricity()
+                        },
+                        onAddFixedBill = {
+                            showSettingsSheet = false
+                            showAddFixedBillFromSettings = true
+                        },
+                        onEditBill = { bill ->
+                            showSettingsSheet = false
+                            editingBillFromSettings = bill
+                        },
+                        onUpdateFixedBillsAutoPostDay = householdViewModel::updateFixedBillsAutoPostDay,
+                        onRestoreDefaultBills = householdViewModel::restoreDefaultFixedBills,
+                        onEditLastMonthBalances = {
+                            showSettingsSheet = false
+                            showLastMonthBalancesDialog = true
+                        },
+                        onOpenBillsTab = {
+                            showSettingsSheet = false
+                            navigateTab(TopDestination.BILLS)
+                        },
+                        onOpenRoomTab = {
+                            showSettingsSheet = false
+                            navigateTab(TopDestination.ROOM)
+                        },
+                        onToggleNotifications = householdViewModel::setNotificationsEnabled,
+                        onExitSession = {
+                            showSettingsSheet = false
+                            performExitSession()
+                        }
+                    )
+                }
+            }
+
+            if (showAddFixedBillFromSettings) {
+                val addBillSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = { showAddFixedBillFromSettings = false },
+                    sheetState = addBillSheetState,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    RecurringBillEditorSheet(
+                        household = current.household,
+                        defaultPayerId = current.currentMemberId,
+                        existingBill = null,
+                        onSave = { title, cat, cents, freq, day, payer, splitType, splits, autoPost ->
+                            householdViewModel.saveRecurringBill(
+                                title = title,
+                                category = cat,
+                                amountCents = cents,
+                                frequency = freq,
+                                dueDayOfMonth = day,
+                                paidByMemberId = payer,
+                                splitType = splitType,
+                                splits = splits,
+                                autoPost = autoPost
+                            )
+                            showAddFixedBillFromSettings = false
+                        }
+                    )
+                }
+            }
+
+            editingBillFromSettings?.let { bill ->
+                val billSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = { editingBillFromSettings = null },
+                    sheetState = billSheetState,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    RecurringBillEditorSheet(
+                        household = current.household,
+                        defaultPayerId = bill.paidByMemberId,
+                        existingBill = bill,
+                        onSave = { title, cat, cents, freq, day, payer, splitType, splits, autoPost ->
+                            householdViewModel.updateRecurringBill(
+                                billId = bill.id,
+                                title = title,
+                                category = cat,
+                                amountCents = cents,
+                                frequency = freq,
+                                dueDayOfMonth = day,
+                                paidByMemberId = payer,
+                                splitType = splitType,
+                                splits = splits,
+                                autoPost = autoPost
+                            )
+                            editingBillFromSettings = null
+                        }
+                    )
+                }
+            }
+
+            if (showLastMonthBalancesDialog) {
+                LastMonthBalancesDialog(
+                    household = current.household,
+                    onDismiss = { showLastMonthBalancesDialog = false },
+                    onSave = { updatedMap ->
+                        householdViewModel.updateAllOpeningBalances(updatedMap)
+                        showLastMonthBalancesDialog = false
+                    }
+                )
             }
         }
     }

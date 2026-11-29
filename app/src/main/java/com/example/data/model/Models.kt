@@ -73,10 +73,22 @@ data class Household(
     val currencySymbol: String = "$",
     val memberUids: List<String> = emptyList(),
     val members: Map<String, MemberProfile> = emptyMap(),
+    val rentIncludesElectricity: Boolean = true,
+    val fixedRentCents: Long = 93_500L,
+    val allowRoommatesRentSplit: Boolean = true,
     val createdByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun effectiveFixedRentCents(bills: List<RecurringBill>): Long {
+        val rentBill = bills.firstOrNull {
+            it.id == "fixed_house_rent" || it.categoryEnum() == ExpenseCategory.HOUSE_RENT
+        }
+        return rentBill?.amountCents?.takeIf { it > 0L }
+            ?: fixedRentCents.takeIf { it > 0L }
+            ?: 93_500L
+    }
+
     fun memberList(): List<RoommateEntry> =
         members.entries
             .map { (key, profile) ->
