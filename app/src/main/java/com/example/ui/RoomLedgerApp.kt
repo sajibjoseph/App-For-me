@@ -1,0 +1,475 @@
+package com.example.ui
+
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.EventRepeat
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.EventRepeat
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.R
+import com.example.core.RoommateSessionStore
+import com.example.core.authStateFlow
+import com.example.core.signOutSafely
+import com.example.data.repository.HouseholdRepository
+import com.example.service.BillReminderWorker
+import com.example.service.NotificationHelper
+import com.example.ui.screens.AddExpenseSheetContent
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.BillsScreen
+import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.HouseholdOnboardingScreen
+import com.example.ui.screens.RoomScreen
+import com.example.viewmodel.ActiveSession
+import com.example.viewmodel.AddExpenseViewModel
+import com.example.viewmodel.HouseholdUiState
+import com.example.viewmodel.HouseholdViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+private enum class TopDestination(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    HOME("home", "Sheet", Icons.Rounded.TableChart, Icons.Outlined.TableChart),
+    HISTORY("history", "History", Icons.Rounded.ReceiptLong, Icons.Outlined.ReceiptLong),
+    BILLS("bills", "Bills", Icons.Rounded.EventRepeat, Icons.Outlined.EventRepeat),
+    ROOM("room", "Room", Icons.Rounded.Group, Icons.Outlined.Group)
+}
+
+@Composable
+fun RoomLedgerApp() {
+    val context = LocalContext.current
+    val auth = Firebase.auth
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val roommateSessionStore = remember(context) { RoommateSessionStore(context) }
+    val roommateSession by roommateSessionStore.session.collectAsStateWithLifecycle()
+    val joinRepository = remember(context) { HouseholdRepository(context) }
+
+    val user = currentUser
+    val rmSession = roommateSession
+
+    LaunchedEffect(user?.uid) {
+        if (user != null) {
+            roommateSessionStore.clear()
+        }
+    }
+
+    when {
+        user != null -> {
+            val activeSession = ActiveSession.Homeowner(
+                uid = user.uid,
+                displayName = user.displayName ?: "Homeowner",
+                email = user.email.orEmpty(),
+                photoUrl = user.photoUrl?.toString()
+            )
+            key("owner_${user.uid}") {
+                ActiveHouseholdHost(
+                    session = activeSession,
+                    roommateSessionStore = roommateSessionStore
+                )
+            }
+        }
+
+        rmSession != null -> {
+            val activeSession = ActiveSession.Roommate(rmSession)
+            key("rm_${rmSession.householdId}_${rmSession.memberId}") {
+                ActiveHouseholdHost(
+                    session = activeSession,
+                    roommateSessionStore = roommateSessionStore
+                )
+            }
+        }
+
+        else -> {
+            AuthScreen(
+                onJoinRoommateWithCode = { code, username ->
+                    joinRepository.joinRoommateWithCode(code, username).map { session ->
+                        roommateSessionStore.save(session)
+                    }
+                },
+                onAuthSuccess = { /* AuthStateListener automatically transitions */ }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActiveHouseholdHost(
+    session: ActiveSession,
+    roommateSessionStore: RoommateSessionStore
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val sessionKey = if (session.isHomeowner) "owner_${session.actorId}" else "rm_${session.actorId}"
+
+    val householdViewModel: HouseholdViewModel = viewModel(
+        key = "hh_$sessionKey",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val dbId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(dbId)
+                HouseholdViewModel(
+                    repository = HouseholdRepository(db),
+                    activeSession = session,
+                    roommateSessionStore = roommateSessionStore,
+                    onPostNotification = { id, title, body, isReminder ->
+                        NotificationHelper.showPaymentNotification(app, id, title, body, isReminder)
+                    },
+                    onSyncEndOfMonthReminder = { hhName, pendingSummary, enabled ->
+                        BillReminderWorker.syncEndOfMonthSchedule(app, hhName, pendingSummary, enabled)
+                    }
+                )
+            }
+        }
+    )
+
+    val addExpenseViewModel: AddExpenseViewModel = viewModel(
+        key = "add_exp_$sessionKey",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val dbId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(dbId)
+                AddExpenseViewModel(
+                    repository = HouseholdRepository(db),
+                    actorId = session.actorId
+                )
+            }
+        }
+    )
+
+    val uiState by householdViewModel.uiState.collectAsStateWithLifecycle()
+    val isBusy by householdViewModel.isActionBusy.collectAsStateWithLifecycle()
+    val receiptViewerState by householdViewModel.receiptViewerState.collectAsStateWithLifecycle()
+    var showAddExpenseSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        householdViewModel.snackbarEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val performExitSession = {
+        if (session.isHomeowner) {
+            signOutSafely(credentialManager = credentialManager, scope = scope)
+        } else {
+            roommateSessionStore.clear()
+        }
+    }
+
+    when (val current = uiState) {
+        HouseholdUiState.Loading -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text("Syncing household ledger...", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+
+        is HouseholdUiState.Error -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "Unable to sync ledger",
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    Text(
+                        text = current.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(onClick = performExitSession) {
+                        Text(if (session.isHomeowner) "Sign Out & Retry" else "Leave Room & Retry")
+                    }
+                }
+            }
+        }
+
+        is HouseholdUiState.NeedsOnboarding -> {
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { innerPadding ->
+                Box(modifier = Modifier.padding(innerPadding)) {
+                    HouseholdOnboardingScreen(
+                        userName = current.userProfile?.displayName ?: session.displayName,
+                        isBusy = isBusy,
+                        onCreateHousehold = householdViewModel::createHousehold,
+                        onSignOut = performExitSession
+                    )
+                }
+            }
+        }
+
+        is HouseholdUiState.Ready -> {
+            val navController = rememberNavController()
+            val backStackEntry by navController.currentBackStackEntryAsState()
+            val currentRoute = backStackEntry?.destination?.route ?: TopDestination.HOME.route
+
+            val openAddExpense = {
+                addExpenseViewModel.resetForHousehold(
+                    household = current.household,
+                    currentMemberId = current.currentMemberId,
+                    monthKey = current.selectedMonthKey
+                )
+                showAddExpenseSheet = true
+            }
+
+            val navigateTab: (TopDestination) -> Unit = { dest ->
+                navController.navigate(dest.route) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            }
+
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useNavRail = maxWidth >= 600.dp
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (useNavRail) {
+                        NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                            TopDestination.entries.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateTab(dest) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = dest.label
+                                        )
+                                    },
+                                    label = { Text(dest.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    Scaffold(
+                        modifier = Modifier.weight(1f),
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        bottomBar = {
+                            if (!useNavRail) {
+                                NavigationBar(windowInsets = WindowInsets.navigationBars) {
+                                    TopDestination.entries.forEach { dest ->
+                                        val selected = currentRoute == dest.route
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { navigateTab(dest) },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = dest.label
+                                                )
+                                            },
+                                            label = { Text(dest.label) },
+                                            modifier = Modifier.testTag("nav_${dest.route}")
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        floatingActionButton = {
+                            if (currentRoute == TopDestination.HOME.route || currentRoute == TopDestination.HISTORY.route) {
+                                ExtendedFloatingActionButton(
+                                    onClick = openAddExpense,
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                    text = { Text("Add Expense") },
+                                    modifier = Modifier.testTag("fab_add_expense")
+                                )
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = TopDestination.HOME.route,
+                                modifier = Modifier
+                                    .widthIn(max = 840.dp)
+                                    .fillMaxWidth()
+                            ) {
+                                composable(TopDestination.HOME.route) {
+                                    HomeScreen(
+                                        state = current,
+                                        receiptViewerState = receiptViewerState,
+                                        onPreviousMonth = householdViewModel::selectPreviousMonth,
+                                        onNextMonth = householdViewModel::selectNextMonth,
+                                        onShareMonthlySheet = {
+                                            val text = householdViewModel.buildShareSheetText()
+                                            if (!text.isNullOrBlank()) {
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, text)
+                                                }
+                                                context.startActivity(Intent.createChooser(sendIntent, "Share Monthly Sheet"))
+                                            }
+                                        },
+                                        onInspectExpense = householdViewModel::loadReceiptForExpense,
+                                        onDismissExpenseDetail = householdViewModel::clearReceiptViewer,
+                                        onDeleteExpense = householdViewModel::deleteExpense,
+                                        onRecordSettlement = householdViewModel::recordSettlement,
+                                        onSendNudge = householdViewModel::sendPaymentNudge,
+                                        onAcknowledgeNudge = householdViewModel::acknowledgeNudge,
+                                        onOpenAddExpense = openAddExpense
+                                    )
+                                }
+                                composable(TopDestination.HISTORY.route) {
+                                    HistoryScreen(
+                                        state = current,
+                                        receiptViewerState = receiptViewerState,
+                                        onInspectExpense = householdViewModel::loadReceiptForExpense,
+                                        onDismissExpenseDetail = householdViewModel::clearReceiptViewer,
+                                        onDeleteExpense = householdViewModel::deleteExpense,
+                                        onDeleteSettlement = householdViewModel::deleteSettlement
+                                    )
+                                }
+                                composable(TopDestination.BILLS.route) {
+                                    BillsScreen(
+                                        state = current,
+                                        onSaveRecurringBill = householdViewModel::saveRecurringBill,
+                                        onToggleBill = householdViewModel::toggleRecurringBill,
+                                        onDeleteBill = householdViewModel::deleteRecurringBill,
+                                        onPostBillNow = householdViewModel::postRecurringBillNow
+                                    )
+                                }
+                                composable(TopDestination.ROOM.route) {
+                                    RoomScreen(
+                                        state = current,
+                                        onAddRoommate = householdViewModel::addRoommate,
+                                        onUpdateRoommate = householdViewModel::updateRoommate,
+                                        onToggleNotifications = householdViewModel::setNotificationsEnabled,
+                                        onShareInviteCode = { code ->
+                                            val shareText = "Join our ${current.household.name} expense ledger on RoomLedger! No sign-up needed—just enter Homeowner Code: $code and your username."
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, shareText)
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share Homeowner Code"))
+                                        },
+                                        onCopiedCode = {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Homeowner code copied!")
+                                            }
+                                        },
+                                        onExitSession = performExitSession
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAddExpenseSheet) {
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = { showAddExpenseSheet = false },
+                    sheetState = sheetState
+                ) {
+                    AddExpenseSheetContent(
+                        household = current.household,
+                        viewModel = addExpenseViewModel,
+                        onSaved = {
+                            showAddExpenseSheet = false
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Expense saved to ${current.summary.monthLabel} ledger.")
+                            }
+                        },
+                        onCancel = { showAddExpenseSheet = false }
+                    )
+                }
+            }
+        }
+    }
+}

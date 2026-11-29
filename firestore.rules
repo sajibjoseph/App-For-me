@@ -1,0 +1,465 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVE HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 10 && code.matches('^[A-Z0-9]{6,10}$');
+    }
+
+    function isValidMonthKey(key) {
+      return key is string && key.size() == 7 && key.matches('^20[0-9]{2}-(0[1-9]|1[0-2])$');
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in ['HOUSE_RENT', 'ELECTRICITY', 'INTERNET', 'FOOD_GROCERIES', 'OTHER'];
+    }
+
+    function isValidSplitType(st) {
+      return st is string && st in ['EQUAL', 'EXACT', 'PERCENT'];
+    }
+
+    function isValidFrequency(freq) {
+      return freq is string && freq in ['WEEKLY', 'BIWEEKLY', 'MONTHLY'];
+    }
+
+    function isValidMemberUids(uids) {
+      return uids is list && uids.size() >= 1 && uids.size() <= 12 && uids[0] is string;
+    }
+
+    function householdDoc(householdId) {
+      return get(/databases/$(database)/documents/households/$(householdId));
+    }
+
+    function isHouseholdMember(householdId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/households/$(householdId)) &&
+             request.auth.uid in householdDoc(householdId).data.memberUids;
+    }
+
+    function hasValidAccessCode(householdId, code) {
+      return isValidInviteCode(code) &&
+             exists(/databases/$(database)/documents/households/$(householdId)) &&
+             householdDoc(householdId).data.inviteCode == code;
+    }
+
+    function isRegisteredRoommateActor(householdId, actorId) {
+      return isValidId(actorId) &&
+             exists(/databases/$(database)/documents/households/$(householdId)) &&
+             actorId in householdDoc(householdId).data.members;
+    }
+
+    function canReadSubcollectionDoc(householdId, docData) {
+      return (isSignedIn() && request.auth.uid in docData.memberUids && isHouseholdMember(householdId)) ||
+             (request.auth == null && ('accessCode' in docData) && hasValidAccessCode(householdId, docData.accessCode));
+    }
+
+    function canListSubcollectionDoc(householdId, docData) {
+      return (isSignedIn() && request.auth.uid in docData.memberUids) ||
+             (request.auth == null && hasValidAccessCode(householdId, docData.accessCode));
+    }
+
+    function canCreateSubcollectionDoc(householdId, docData, actorField) {
+      return hasValidAccessCode(householdId, docData.accessCode) && (
+        (
+          isSignedIn() &&
+          docData[actorField] == request.auth.uid &&
+          request.auth.uid in docData.memberUids &&
+          isHouseholdMember(householdId)
+        ) || (
+          request.auth == null &&
+          isRegisteredRoommateActor(householdId, docData[actorField]) &&
+          docData.memberUids == householdDoc(householdId).data.memberUids
+        )
+      );
+    }
+
+    function canModifySubcollectionDoc(householdId, oldData, newData) {
+      return (
+        isSignedIn() &&
+        request.auth.uid in oldData.memberUids &&
+        request.auth.uid in newData.memberUids &&
+        isHouseholdMember(householdId)
+      ) || (
+        request.auth == null &&
+        ('accessCode' in oldData) &&
+        hasValidAccessCode(householdId, oldData.accessCode) &&
+        newData.accessCode == oldData.accessCode &&
+        newData.memberUids == oldData.memberUids
+      );
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() <= 160 &&
+             data.notificationsEnabled is bool &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('householdId' in data) || data.householdId == null || (data.householdId is string && data.householdId.size() <= 128));
+    }
+
+    function isValidInviteCodeDoc(data, code) {
+      return data.code == code &&
+             isValidInviteCode(data.code) &&
+             isValidId(data.householdId) &&
+             data.householdName is string && data.householdName.size() >= 1 && data.householdName.size() <= 60 &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
+    }
+
+    function isValidHousehold(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             isValidInviteCode(data.inviteCode) &&
+             data.currencySymbol is string && data.currencySymbol.size() >= 1 && data.currencySymbol.size() <= 4 &&
+             isValidMemberUids(data.memberUids) &&
+             data.members is map && data.members.size() >= 1 && data.members.size() <= 16 &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
+    }
+
+    function isValidExpense(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.merchant is string && data.merchant.size() <= 120 &&
+             isValidCategory(data.category) &&
+             isValidMonthKey(data.monthKey) &&
+             data.totalCents is int && data.totalCents > 0 && data.totalCents <= 100000000 &&
+             data.paidByMemberId is string && data.paidByMemberId.size() >= 1 && data.paidByMemberId.size() <= 128 &&
+             isValidSplitType(data.splitType) &&
+             data.splits is map && data.splits.size() >= 1 && data.splits.size() <= 16 &&
+             data.hasReceipt is bool &&
+             isValidInviteCode(data.accessCode) &&
+             isValidMemberUids(data.memberUids) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 300)) &&
+             (!('lineItems' in data) || data.lineItems == null || (data.lineItems is list && data.lineItems.size() <= 60 && (data.lineItems.size() == 0 || data.lineItems[0] is map))) &&
+             (!('receiptDateLabel' in data) || data.receiptDateLabel == null || (data.receiptDateLabel is string && data.receiptDateLabel.size() <= 80)) &&
+             (!('receiptTimeLabel' in data) || data.receiptTimeLabel == null || (data.receiptTimeLabel is string && data.receiptTimeLabel.size() <= 40)) &&
+             (!('receiptLocationLabel' in data) || data.receiptLocationLabel == null || (data.receiptLocationLabel is string && data.receiptLocationLabel.size() <= 160)) &&
+             (!('receiptLatitude' in data) || data.receiptLatitude == null || (data.receiptLatitude is number && data.receiptLatitude >= -90 && data.receiptLatitude <= 90)) &&
+             (!('receiptLongitude' in data) || data.receiptLongitude == null || (data.receiptLongitude is number && data.receiptLongitude >= -180 && data.receiptLongitude <= 180)) &&
+             (!('recurringBillId' in data) || data.recurringBillId == null || (data.recurringBillId is string && data.recurringBillId.size() <= 128)) &&
+             (!('billingPeriodKey' in data) || data.billingPeriodKey == null || (data.billingPeriodKey is string && data.billingPeriodKey.size() <= 32));
+    }
+
+    function isValidReceiptImage(data, expenseId) {
+      return data.expenseId == expenseId &&
+             isValidId(data.expenseId) &&
+             data.imageBase64 is string && data.imageBase64.size() >= 1 && data.imageBase64.size() <= 550000 &&
+             data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 40 &&
+             isValidInviteCode(data.accessCode) &&
+             isValidMemberUids(data.memberUids) &&
+             data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128;
+    }
+
+    function isValidSettlement(data) {
+      return data.fromMemberId is string && data.fromMemberId.size() >= 1 && data.fromMemberId.size() <= 128 &&
+             data.toMemberId is string && data.toMemberId.size() >= 1 && data.toMemberId.size() <= 128 &&
+             data.fromMemberId != data.toMemberId &&
+             data.amountCents is int && data.amountCents > 0 && data.amountCents <= 100000000 &&
+             isValidMonthKey(data.monthKey) &&
+             isValidInviteCode(data.accessCode) &&
+             isValidMemberUids(data.memberUids) &&
+             data.recordedByUid is string && data.recordedByUid.size() >= 1 && data.recordedByUid.size() <= 128 &&
+             (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 200));
+    }
+
+    function isValidRecurringBill(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             isValidCategory(data.category) &&
+             data.amountCents is int && data.amountCents > 0 && data.amountCents <= 100000000 &&
+             isValidFrequency(data.frequency) &&
+             data.dueDayOfMonth is int && data.dueDayOfMonth >= 1 && data.dueDayOfMonth <= 28 &&
+             data.paidByMemberId is string && data.paidByMemberId.size() >= 1 && data.paidByMemberId.size() <= 128 &&
+             isValidSplitType(data.splitType) &&
+             data.splits is map && data.splits.size() >= 1 && data.splits.size() <= 16 &&
+             data.autoPost is bool &&
+             data.active is bool &&
+             isValidInviteCode(data.accessCode) &&
+             isValidMemberUids(data.memberUids) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             (!('lastPostedPeriodKey' in data) || data.lastPostedPeriodKey == null || (data.lastPostedPeriodKey is string && data.lastPostedPeriodKey.size() <= 32));
+    }
+
+    function isValidPaymentNudge(data) {
+      return data.fromMemberId is string && data.fromMemberId.size() >= 1 && data.fromMemberId.size() <= 128 &&
+             data.toMemberId is string && data.toMemberId.size() >= 1 && data.toMemberId.size() <= 128 &&
+             data.fromMemberId != data.toMemberId &&
+             data.toUid is string && data.toUid.size() <= 128 &&
+             data.amountCents is int && data.amountCents > 0 && data.amountCents <= 100000000 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+             data.acknowledged is bool &&
+             isValidInviteCode(data.accessCode) &&
+             isValidMemberUids(data.memberUids) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
+    }
+
+    // --- 1. HOMEOWNER USER PROFILES (Strictly Owner-Only PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'householdId', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'householdId', 'notificationsEnabled', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 2. HOMEOWNER CODES (Exact-Code Get Only, Never Listable) ---
+    match /inviteCodes/{code} {
+      allow get: if isValidInviteCode(code);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(code) &&
+                       incoming().keys().hasAll(['code', 'householdId', 'householdName', 'createdByUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['code', 'householdId', 'householdName', 'createdByUid', 'createdAt']) &&
+                       isValidInviteCodeDoc(incoming(), code) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       existsAfter(/databases/$(database)/documents/households/$(incoming().householdId));
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidInviteCode(code) && existing().createdByUid == request.auth.uid;
+    }
+
+    // --- 3. HOUSEHOLDS ---
+    match /households/{householdId} {
+      // Homeowner reads via auth; roommates read only via exact unguessable householdId resolved from inviteCodes/{code}
+      allow get: if isValidId(householdId) && (
+        (isSignedIn() && request.auth.uid in existing().memberUids) ||
+        (request.auth == null && isValidInviteCode(existing().inviteCode))
+      );
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      // Strictly homeowner-only household creation
+      allow create: if isSignedIn() &&
+                       isValidId(householdId) &&
+                       incoming().keys().hasAll(['name', 'inviteCode', 'currencySymbol', 'memberUids', 'members', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'inviteCode', 'currencySymbol', 'memberUids', 'members', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       isValidHousehold(incoming()) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().memberUids == [request.auth.uid] &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isValidId(householdId) &&
+                       isValidHousehold(incoming()) &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().inviteCode == existing().inviteCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+                         // Action 1: Signed-in homeowner edits household settings or roommate roster
+                         (
+                           isSignedIn() &&
+                           request.auth.uid in existing().memberUids &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currencySymbol', 'members', 'updatedAt'])
+                         ) ||
+                         // Action 2: Roommate joins via Homeowner Code + Username (strictly additive: adds 1 new roommate slot)
+                         (
+                           request.auth == null &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt']) &&
+                           existing().members.size() < 16 &&
+                           incoming().members.size() == existing().members.size() + 1 &&
+                           incoming().members.keys().hasAll(existing().members.keys()) &&
+                           incoming().members.diff(existing().members).affectedKeys().size() == 1
+                         ) ||
+                         // Action 3: Signed-in user joins via invite code
+                         (
+                           isSignedIn() &&
+                           !(request.auth.uid in existing().memberUids) &&
+                           existing().memberUids.size() < 12 &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt']) &&
+                           incoming().members.diff(existing().members).affectedKeys().size() == 1
+                         )
+                       );
+
+      // Strictly homeowner-only household deletion
+      allow delete: if isSignedIn() &&
+                       isValidId(householdId) &&
+                       existing().createdByUid == request.auth.uid &&
+                       existing().memberUids == [request.auth.uid];
+
+      // --- 3A. EXPENSES SUBCOLLECTION ---
+      match /expenses/{expenseId} {
+        allow get: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+        allow list: if canListSubcollectionDoc(householdId, existing());
+
+        allow create: if isValidId(householdId) &&
+                         isValidId(expenseId) &&
+                         incoming().keys().hasAll(['title', 'merchant', 'category', 'monthKey', 'totalCents', 'paidByMemberId', 'splitType', 'splits', 'hasReceipt', 'accessCode', 'memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'merchant', 'category', 'monthKey', 'totalCents', 'paidByMemberId', 'splitType', 'splits', 'note', 'lineItems', 'hasReceipt', 'receiptDateLabel', 'receiptTimeLabel', 'receiptLocationLabel', 'receiptLatitude', 'receiptLongitude', 'recurringBillId', 'billingPeriodKey', 'accessCode', 'memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                         isValidExpense(incoming()) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         canCreateSubcollectionDoc(householdId, incoming(), 'createdByUid');
+
+        allow update: if isValidId(householdId) &&
+                         isValidId(expenseId) &&
+                         isValidExpense(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         canModifySubcollectionDoc(householdId, existing(), incoming()) && (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'merchant', 'category', 'monthKey', 'totalCents', 'paidByMemberId', 'splitType', 'splits', 'note', 'lineItems', 'hasReceipt', 'receiptDateLabel', 'receiptTimeLabel', 'receiptLocationLabel', 'receiptLatitude', 'receiptLongitude', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['accessCode', 'updatedAt'])
+                         );
+
+        allow delete: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+      }
+
+      // --- 3B. RECEIPT IMAGES SUBCOLLECTION ---
+      match /receipts/{expenseId} {
+        allow get: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+        allow list: if canListSubcollectionDoc(householdId, existing());
+
+        allow create: if isValidId(householdId) &&
+                         isValidId(expenseId) &&
+                         incoming().keys().hasAll(['expenseId', 'imageBase64', 'mimeType', 'accessCode', 'memberUids', 'uploadedByUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['expenseId', 'imageBase64', 'mimeType', 'accessCode', 'memberUids', 'uploadedByUid', 'createdAt']) &&
+                         isValidReceiptImage(incoming(), expenseId) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         canCreateSubcollectionDoc(householdId, incoming(), 'uploadedByUid');
+
+        allow update: if isValidId(householdId) &&
+                         isValidId(expenseId) &&
+                         isValidReceiptImage(incoming(), expenseId) &&
+                         incoming().uploadedByUid == existing().uploadedByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         canModifySubcollectionDoc(householdId, existing(), incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode']);
+
+        allow delete: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+      }
+
+      // --- 3C. SETTLEMENTS SUBCOLLECTION ---
+      match /settlements/{settlementId} {
+        allow get: if isValidId(householdId) && isValidId(settlementId) && canReadSubcollectionDoc(householdId, existing());
+        allow list: if canListSubcollectionDoc(householdId, existing());
+
+        allow create: if isValidId(householdId) &&
+                         isValidId(settlementId) &&
+                         incoming().keys().hasAll(['fromMemberId', 'toMemberId', 'amountCents', 'monthKey', 'accessCode', 'memberUids', 'recordedByUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['fromMemberId', 'toMemberId', 'amountCents', 'monthKey', 'note', 'accessCode', 'memberUids', 'recordedByUid', 'createdAt']) &&
+                         isValidSettlement(incoming()) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         canCreateSubcollectionDoc(householdId, incoming(), 'recordedByUid');
+
+        allow update: if isValidId(householdId) &&
+                         isValidId(settlementId) &&
+                         isValidSettlement(incoming()) &&
+                         incoming().recordedByUid == existing().recordedByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         canModifySubcollectionDoc(householdId, existing(), incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode']);
+
+        allow delete: if isValidId(householdId) && isValidId(settlementId) && canReadSubcollectionDoc(householdId, existing());
+      }
+
+      // --- 3D. RECURRING BILLS SUBCOLLECTION ---
+      match /recurringBills/{billId} {
+        allow get: if isValidId(householdId) && isValidId(billId) && canReadSubcollectionDoc(householdId, existing());
+        allow list: if canListSubcollectionDoc(householdId, existing());
+
+        allow create: if isValidId(householdId) &&
+                         isValidId(billId) &&
+                         incoming().keys().hasAll(['title', 'category', 'amountCents', 'frequency', 'dueDayOfMonth', 'paidByMemberId', 'splitType', 'splits', 'autoPost', 'active', 'accessCode', 'memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['title', 'category', 'amountCents', 'frequency', 'dueDayOfMonth', 'paidByMemberId', 'splitType', 'splits', 'autoPost', 'active', 'lastPostedPeriodKey', 'accessCode', 'memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                         isValidRecurringBill(incoming()) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         canCreateSubcollectionDoc(householdId, incoming(), 'createdByUid');
+
+        allow update: if isValidId(householdId) &&
+                         isValidId(billId) &&
+                         isValidRecurringBill(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         canModifySubcollectionDoc(householdId, existing(), incoming()) && (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amountCents', 'frequency', 'dueDayOfMonth', 'paidByMemberId', 'splitType', 'splits', 'autoPost', 'active', 'lastPostedPeriodKey', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['accessCode', 'updatedAt'])
+                         );
+
+        allow delete: if isValidId(householdId) && isValidId(billId) && canReadSubcollectionDoc(householdId, existing());
+      }
+
+      // --- 3E. PAYMENT NUDGES SUBCOLLECTION ---
+      match /paymentNudges/{nudgeId} {
+        allow get: if isValidId(householdId) && isValidId(nudgeId) && canReadSubcollectionDoc(householdId, existing());
+        allow list: if canListSubcollectionDoc(householdId, existing());
+
+        allow create: if isValidId(householdId) &&
+                         isValidId(nudgeId) &&
+                         incoming().keys().hasAll(['fromMemberId', 'toMemberId', 'toUid', 'amountCents', 'message', 'acknowledged', 'accessCode', 'memberUids', 'createdByUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['fromMemberId', 'toMemberId', 'toUid', 'amountCents', 'message', 'acknowledged', 'accessCode', 'memberUids', 'createdByUid', 'createdAt']) &&
+                         isValidPaymentNudge(incoming()) &&
+                         incoming().acknowledged == false &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         canCreateSubcollectionDoc(householdId, incoming(), 'createdByUid');
+
+        allow update: if isValidId(householdId) &&
+                         isValidId(nudgeId) &&
+                         isValidPaymentNudge(incoming()) &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         canModifySubcollectionDoc(householdId, existing(), incoming()) && (
+                           (
+                             existing().acknowledged == false &&
+                             incoming().acknowledged == true &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged'])
+                           ) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode'])
+                         );
+
+        allow delete: if isValidId(householdId) && isValidId(nudgeId) && canReadSubcollectionDoc(householdId, existing());
+      }
+    }
+  }
+}

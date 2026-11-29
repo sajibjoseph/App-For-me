@@ -1,0 +1,417 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.model.RoommateEntry
+import com.example.domain.MonthlyLedgerCalculator
+import com.example.service.NotificationHelper
+import com.example.ui.components.LedgerCard
+import com.example.ui.components.MemberAvatar
+import com.example.ui.theme.MonoAmountHero
+import com.example.ui.theme.MonoAmountMedium
+import com.example.viewmodel.HouseholdUiState
+import java.util.Locale
+import kotlin.math.roundToLong
+
+@Composable
+fun RoomScreen(
+    state: HouseholdUiState.Ready,
+    onAddRoommate: (name: String, openingBalanceCents: Long) -> Unit,
+    onUpdateRoommate: (memberId: String, name: String, openingBalanceCents: Long) -> Unit,
+    onToggleNotifications: (Boolean) -> Unit,
+    onShareInviteCode: (String) -> Unit,
+    onCopiedCode: () -> Unit,
+    onExitSession: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val members = remember(state.household) { state.household.memberList() }
+    val sym = state.household.currencySymbol
+
+    var showAddDialog by remember { mutableStateOf(false) }
+    var editingMember by remember { mutableStateOf<RoommateEntry?>(null) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        onToggleNotifications(granted)
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("room_screen_list"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Text(
+                text = "Room & Settings",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        }
+
+        // Shareable Homeowner Code Card
+        item {
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "HOMEOWNER CODE",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = state.household.inviteCode,
+                        style = MonoAmountHero,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Share this code with your roommates. They just enter this code and their username—no sign-up needed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(state.household.inviteCode))
+                                onCopiedCode()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("copy_invite_code_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy Code")
+                        }
+                        OutlinedButton(
+                            onClick = { onShareInviteCode(state.household.inviteCode) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("share_invite_code_button")
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Share")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Roommate Roster Header
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Roommates (${members.size})",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (state.isHomeowner) {
+                    FilledTonalButton(
+                        onClick = { showAddDialog = true },
+                        modifier = Modifier.testTag("add_roommate_button")
+                    ) {
+                        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Roommate")
+                    }
+                }
+            }
+        }
+
+        items(members, key = { it.memberId }) { member ->
+            val isOwnerRow = member.memberId == state.household.createdByUid
+            val isCurrentRow = member.memberId == state.currentMemberId
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    MemberAvatar(name = member.name, colorHex = member.avatarColorHex, size = 40.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = member.name,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            if (isOwnerRow) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = if (isCurrentRow) "Homeowner (You)" else "Homeowner",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else if (isCurrentRow) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = "You",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Starting Carryover: ${MonthlyLedgerCalculator.formatMoney(member.openingBalanceCents, sym)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (state.isHomeowner) {
+                        IconButton(onClick = { editingMember = member }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Edit,
+                                contentDescription = "Edit roommate",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // End-of-Month Payment Notification Card
+        item {
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Notifications,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "End-of-Month Payment Reminder",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Sends one automatic settlement alert on the last day of each month (never nags mid-month).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = state.userProfile.notificationsEnabled,
+                        onCheckedChange = { wantEnabled ->
+                            if (wantEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !NotificationHelper.hasNotificationPermission(context)
+                            ) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                onToggleNotifications(wantEnabled)
+                            }
+                        },
+                        modifier = Modifier.testTag("notifications_switch")
+                    )
+                }
+            }
+        }
+
+        // Session & Sign Out / Leave Room
+        item {
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (state.isHomeowner) {
+                            "Homeowner · ${state.userProfile.displayName}"
+                        } else {
+                            "Roommate · ${state.userProfile.displayName}"
+                        },
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = if (state.isHomeowner) {
+                            state.userProfile.email.ifBlank { "Signed in with Google" }
+                        } else {
+                            "Joined with Homeowner Code ${state.household.inviteCode} (no account required)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = onExitSession,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sign_out_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (state.isHomeowner) "Sign Out" else "Leave Room")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddDialog) {
+        RoommateEditorDialog(
+            title = "Add Roommate",
+            initialName = "",
+            initialOpeningCents = 0L,
+            currencySymbol = sym,
+            onDismiss = { showAddDialog = false },
+            onSave = { name, openingCents ->
+                onAddRoommate(name, openingCents)
+                showAddDialog = false
+            }
+        )
+    }
+
+    editingMember?.let { member ->
+        RoommateEditorDialog(
+            title = "Edit Roommate",
+            initialName = member.name,
+            initialOpeningCents = member.openingBalanceCents,
+            currencySymbol = sym,
+            onDismiss = { editingMember = null },
+            onSave = { name, openingCents ->
+                onUpdateRoommate(member.memberId, name, openingCents)
+                editingMember = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun RoommateEditorDialog(
+    title: String,
+    initialName: String,
+    initialOpeningCents: Long,
+    currencySymbol: String,
+    onDismiss: () -> Unit,
+    onSave: (String, Long) -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var openingText by remember {
+        mutableStateOf(
+            if (initialOpeningCents == 0L) "0"
+            else String.format(Locale.US, "%.2f", initialOpeningCents / 100.0)
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(60) },
+                    label = { Text("Roommate Name") },
+                    placeholder = { Text("e.g., Alif or Moudud") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = openingText,
+                    onValueChange = { openingText = it },
+                    label = { Text("Starting Last Month Balance ($currencySymbol)") },
+                    supportingText = {
+                        Text("Optional migration balance from your sheet (+ owes, - is owed).")
+                    },
+                    textStyle = MonoAmountMedium,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val parsed = ((openingText.trim().toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
+                    onSave(name.trim(), parsed)
+                },
+                enabled = name.trim().isNotEmpty()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}

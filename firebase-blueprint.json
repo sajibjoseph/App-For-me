@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private homeowner profile scoped to a Google-authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the homeowner." },
+        "displayName": { "type": "string", "description": "Homeowner display name." },
+        "email": { "type": "string", "description": "Homeowner email address." },
+        "photoUrl": { "type": "string", "description": "Optional profile photo URL." },
+        "householdId": { "type": "string", "description": "Active household document ID owned by the homeowner." },
+        "notificationsEnabled": { "type": "boolean", "description": "Whether end-of-month payment notifications are enabled." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "InviteCode": {
+      "title": "InviteCode",
+      "description": "Exact-match homeowner code lookup mapping an 8-character secret code to a householdId. Never listable.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "description": "6 to 10 character uppercase alphanumeric homeowner code." },
+        "householdId": { "type": "string", "description": "Target household document ID." },
+        "householdName": { "type": "string", "description": "Household display title." },
+        "createdByUid": { "type": "string", "description": "Homeowner UID who created the household." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "householdId", "householdName", "createdByUid", "createdAt"]
+    },
+    "Household": {
+      "title": "Household",
+      "description": "Shared roommate apartment ledger created by a signed-in homeowner and joined by roommates using the homeowner code and a username.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Household name (e.g., MARFA, Apt 4B)." },
+        "inviteCode": { "type": "string", "description": "Secret homeowner code shared with roommates." },
+        "currencySymbol": { "type": "string", "description": "Currency symbol such as $." },
+        "memberUids": { "type": "array", "items": { "type": "string" }, "description": "Signed-in homeowner UID(s) with authenticated access." },
+        "members": { "type": "object", "description": "Map of memberId to roommate profile (name, avatarColorHex, openingBalanceCents, linkedUid)." },
+        "createdByUid": { "type": "string", "description": "Homeowner UID who created the household." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "inviteCode", "currencySymbol", "memberUids", "members", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Shared household expense with selectable category, split map, and background receipt metadata.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "merchant": { "type": "string" },
+        "category": { "type": "string", "enum": ["HOUSE_RENT", "ELECTRICITY", "INTERNET", "FOOD_GROCERIES", "OTHER"] },
+        "monthKey": { "type": "string" },
+        "totalCents": { "type": "integer" },
+        "paidByMemberId": { "type": "string" },
+        "splitType": { "type": "string", "enum": ["EQUAL", "EXACT", "PERCENT"] },
+        "splits": { "type": "object" },
+        "note": { "type": "string" },
+        "lineItems": { "type": "array", "items": { "type": "object" } },
+        "hasReceipt": { "type": "boolean" },
+        "receiptDateLabel": { "type": "string" },
+        "receiptTimeLabel": { "type": "string" },
+        "receiptLocationLabel": { "type": "string" },
+        "receiptLatitude": { "type": "number" },
+        "receiptLongitude": { "type": "number" },
+        "recurringBillId": { "type": "string" },
+        "billingPeriodKey": { "type": "string" },
+        "accessCode": { "type": "string", "description": "Household homeowner code authorizing code-based roommate queries and writes." },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdByUid": { "type": "string", "description": "Homeowner UID or registered roommate memberId." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "merchant", "category", "monthKey", "totalCents", "paidByMemberId", "splitType", "splits", "hasReceipt", "accessCode", "memberUids", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ReceiptImage": {
+      "title": "ReceiptImage",
+      "description": "Compressed receipt JPEG stored in a separate subcollection to keep expense list streams fast.",
+      "type": "object",
+      "properties": {
+        "expenseId": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "accessCode": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "uploadedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["expenseId", "imageBase64", "mimeType", "accessCode", "memberUids", "uploadedByUid", "createdAt"]
+    },
+    "Settlement": {
+      "title": "Settlement",
+      "description": "Recorded debt repayment between two roommates.",
+      "type": "object",
+      "properties": {
+        "fromMemberId": { "type": "string" },
+        "toMemberId": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "monthKey": { "type": "string" },
+        "note": { "type": "string" },
+        "accessCode": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "recordedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromMemberId", "toMemberId", "amountCents", "monthKey", "accessCode", "memberUids", "recordedByUid", "createdAt"]
+    },
+    "RecurringBill": {
+      "title": "RecurringBill",
+      "description": "Scheduled recurring split rule (e.g., fixed House Rent $935.00 and Internet $40.21).",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["HOUSE_RENT", "ELECTRICITY", "INTERNET", "FOOD_GROCERIES", "OTHER"] },
+        "amountCents": { "type": "integer" },
+        "frequency": { "type": "string", "enum": ["WEEKLY", "BIWEEKLY", "MONTHLY"] },
+        "dueDayOfMonth": { "type": "integer" },
+        "paidByMemberId": { "type": "string" },
+        "splitType": { "type": "string", "enum": ["EQUAL", "EXACT", "PERCENT"] },
+        "splits": { "type": "object" },
+        "autoPost": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "lastPostedPeriodKey": { "type": "string" },
+        "accessCode": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "amountCents", "frequency", "dueDayOfMonth", "paidByMemberId", "splitType", "splits", "autoPost", "active", "accessCode", "memberUids", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "PaymentNudge": {
+      "title": "PaymentNudge",
+      "description": "Roommate payment reminder synced in real time.",
+      "type": "object",
+      "properties": {
+        "fromMemberId": { "type": "string" },
+        "toMemberId": { "type": "string" },
+        "toUid": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "message": { "type": "string" },
+        "acknowledged": { "type": "boolean" },
+        "accessCode": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromMemberId", "toMemberId", "toUid", "amountCents", "message", "acknowledged", "accessCode", "memberUids", "createdByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private homeowner profile (strictly owner-only)."
+    },
+    "/inviteCodes/{code}": {
+      "schema": { "$ref": "#/entities/InviteCode" },
+      "description": "Exact-code homeowner lookup document (never listable)."
+    },
+    "/households/{householdId}": {
+      "schema": { "$ref": "#/entities/Household" },
+      "description": "Shared roommate household root document."
+    },
+    "/households/{householdId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Shared household expenses scoped by memberUids and accessCode."
+    },
+    "/households/{householdId}/receipts/{expenseId}": {
+      "schema": { "$ref": "#/entities/ReceiptImage" },
+      "description": "Compressed receipt images scoped by memberUids and accessCode."
+    },
+    "/households/{householdId}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/Settlement" },
+      "description": "Recorded debt repayments scoped by memberUids and accessCode."
+    },
+    "/households/{householdId}/recurringBills/{billId}": {
+      "schema": { "$ref": "#/entities/RecurringBill" },
+      "description": "Recurring split templates scoped by memberUids and accessCode."
+    },
+    "/households/{householdId}/paymentNudges/{nudgeId}": {
+      "schema": { "$ref": "#/entities/PaymentNudge" },
+      "description": "Payment nudges scoped by memberUids and accessCode."
+    }
+  }
+}

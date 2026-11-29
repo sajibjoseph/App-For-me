@@ -1,0 +1,140 @@
+package com.example.ui.components
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.data.model.ExpenseCategory
+import com.example.ui.theme.Amber600
+import com.example.ui.theme.Emerald600
+import com.example.ui.theme.RoomLedgerThemeTokens
+import com.example.ui.theme.Sky600
+import com.example.ui.theme.Slate600
+import com.example.ui.theme.Violet600
+
+fun categoryIcon(category: ExpenseCategory): ImageVector = when (category) {
+    ExpenseCategory.HOUSE_RENT -> Icons.Rounded.Home
+    ExpenseCategory.ELECTRICITY -> Icons.Rounded.Bolt
+    ExpenseCategory.INTERNET -> Icons.Rounded.Wifi
+    ExpenseCategory.FOOD_GROCERIES -> Icons.Rounded.ShoppingCart
+    ExpenseCategory.OTHER -> Icons.Rounded.ReceiptLong
+}
+
+fun categoryAccentColor(category: ExpenseCategory): Color = when (category) {
+    ExpenseCategory.HOUSE_RENT -> Emerald600
+    ExpenseCategory.ELECTRICITY -> Amber600
+    ExpenseCategory.INTERNET -> Sky600
+    ExpenseCategory.FOOD_GROCERIES -> Violet600
+    ExpenseCategory.OTHER -> Slate600
+}
+
+fun parseHexColor(hex: String, fallback: Color = Emerald600): Color {
+    return try {
+        val clean = hex.removePrefix("#")
+        val colorInt = clean.toLong(16)
+        when (clean.length) {
+            6 -> Color(0xFF000000L or colorInt)
+            8 -> Color(colorInt)
+            else -> fallback
+        }
+    } catch (_: Exception) {
+        fallback
+    }
+}
+
+@Composable
+fun MemberAvatar(
+    name: String,
+    colorHex: String,
+    size: Dp = 36.dp,
+    modifier: Modifier = Modifier
+) {
+    val bg = remember(colorHex) { parseHexColor(colorHex) }
+    val initial = name.trim().firstOrNull()?.uppercase() ?: "R"
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bg),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = initial,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = Color.White
+        )
+    }
+}
+
+@Composable
+fun LedgerCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Card(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, RoomLedgerThemeTokens.extended.cardBorder),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun CategoryBadgeIcon(
+    category: ExpenseCategory,
+    size: Dp = 40.dp,
+    modifier: Modifier = Modifier
+) {
+    val accent = categoryAccentColor(category)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(accent.copy(alpha = 0.13f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = categoryIcon(category),
+            contentDescription = category.label,
+            tint = accent,
+            modifier = Modifier.size(size * 0.52f)
+        )
+    }
+}
+
+fun decodeBase64Bitmap(base64: String): Bitmap? {
+    return try {
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } catch (_: Exception) {
+        null
+    }
+}

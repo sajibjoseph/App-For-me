@@ -1,0 +1,1202 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Receipt
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.model.Expense
+import com.example.data.model.ExpenseCategory
+import com.example.data.model.PaymentNudge
+import com.example.domain.MemberSheetRow
+import com.example.domain.MonthlyLedgerCalculator
+import com.example.domain.SuggestedTransfer
+import com.example.ui.components.CategoryBadgeIcon
+import com.example.ui.components.LedgerCard
+import com.example.ui.components.MemberAvatar
+import com.example.ui.components.categoryAccentColor
+import com.example.ui.theme.MonoAmountCompact
+import com.example.ui.theme.MonoAmountHero
+import com.example.ui.theme.MonoAmountMedium
+import com.example.ui.theme.RoomLedgerThemeTokens
+import com.example.viewmodel.HouseholdUiState
+import com.example.viewmodel.ReceiptViewerState
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeScreen(
+    state: HouseholdUiState.Ready,
+    receiptViewerState: ReceiptViewerState,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onShareMonthlySheet: () -> Unit,
+    onInspectExpense: (Expense) -> Unit,
+    onDismissExpenseDetail: () -> Unit,
+    onDeleteExpense: (Expense) -> Unit,
+    onRecordSettlement: (SuggestedTransfer, Long, String?) -> Unit,
+    onSendNudge: (SuggestedTransfer) -> Unit,
+    onAcknowledgeNudge: (String) -> Unit,
+    onOpenAddExpense: () -> Unit
+) {
+    val sym = state.household.currencySymbol
+    val summary = state.summary
+    val myRow = summary.memberRows.firstOrNull { it.memberId == state.currentMemberId }
+    var settlingTransfer by remember { mutableStateOf<SuggestedTransfer?>(null) }
+    var inspectedExpense by remember { mutableStateOf<Expense?>(null) }
+
+    val incomingNudges = remember(state.activeNudges, state.currentMemberId, state.userProfile.userId) {
+        state.activeNudges.filter {
+            it.toUid == state.userProfile.userId || it.toMemberId == state.currentMemberId
+        }
+    }
+
+    val groupedMonthlyExpenses = remember(summary.monthExpenses) {
+        ExpenseCategory.entries.associateWith { cat ->
+            summary.monthExpenses
+                .filter { it.categoryEnum() == cat }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("home_screen_list"),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 1. Household Header & Share Action
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.household.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${state.household.members.size} roommates · Code ${state.household.inviteCode}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onShareMonthlySheet,
+                    modifier = Modifier.testTag("share_sheet_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share monthly sheet",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // Month Switcher Bar
+        item {
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = onPreviousMonth,
+                        modifier = Modifier.testTag("prev_month_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "Previous month"
+                        )
+                    }
+                    Text(
+                        text = summary.monthLabel,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.testTag("selected_month_label")
+                    )
+                    IconButton(
+                        onClick = onNextMonth,
+                        modifier = Modifier.testTag("next_month_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Next month"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Incoming Payment Nudges Banner
+        if (incomingNudges.isNotEmpty()) {
+            item {
+                AnimatedVisibility(visible = true) {
+                    NudgeAlertCard(
+                        nudge = incomingNudges.first(),
+                        senderName = state.household.memberName(incomingNudges.first().fromMemberId),
+                        currencySymbol = sym,
+                        onDismiss = { onAcknowledgeNudge(incomingNudges.first().id) }
+                    )
+                }
+            }
+        }
+
+        // 2. Emerald-Slate Total Spending Hero Card
+        item {
+            NetPositionHeroCard(
+                totalCents = summary.totalCents,
+                perPersonCents = summary.perPersonAverageCents,
+                myPendingCents = myRow?.thisMonthPendingCents ?: 0L,
+                currencySymbol = sym,
+                expenseCount = summary.monthExpenses.size
+            )
+        }
+
+        // 3. Visual Per-Person Balance Cards Strip
+        if (summary.memberRows.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Per-Person Balances",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "${summary.memberRows.size} roommates",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    PerPersonBalanceCardsRow(
+                        rows = summary.memberRows,
+                        currentMemberId = state.currentMemberId,
+                        currencySymbol = sym
+                    )
+                }
+            }
+        }
+
+        // 4. Compact Category-Grouped Current Month Expenses
+        item {
+            GroupedMonthlyExpensesCard(
+                monthLabel = summary.monthLabel,
+                groupedExpenses = groupedMonthlyExpenses,
+                monthTotalCents = summary.totalCents,
+                totalCount = summary.monthExpenses.size,
+                memberNameResolver = { state.household.memberName(it) },
+                currencySymbol = sym,
+                onExpenseClick = { exp ->
+                    inspectedExpense = exp
+                    onInspectExpense(exp)
+                },
+                onAddExpense = onOpenAddExpense
+            )
+        }
+
+        // 5. Monthly Balance Sheet Matrix (Mirrors User's Spreadsheet)
+        item {
+            MonthlySheetTableCard(
+                rows = summary.memberRows,
+                totalSpentCents = summary.totalCents,
+                totalLastMonthCents = summary.totalLastMonthBalanceCents,
+                totalPendingCents = summary.totalPendingCheckCents,
+                currentMemberId = state.currentMemberId,
+                currencySymbol = sym
+            )
+        }
+
+        // 6. Automatic Minimum-Transfer Settlements Card
+        item {
+            SuggestedSettlementsCard(
+                transfers = summary.suggestedTransfers,
+                currencySymbol = sym,
+                onSettleClick = { settlingTransfer = it },
+                onRemindClick = onSendNudge
+            )
+        }
+    }
+
+    settlingTransfer?.let { transfer ->
+        SettleUpDialog(
+            transfer = transfer,
+            currencySymbol = sym,
+            onDismiss = { settlingTransfer = null },
+            onConfirm = { cents, note ->
+                onRecordSettlement(transfer, cents, note)
+                settlingTransfer = null
+            }
+        )
+    }
+
+    inspectedExpense?.let { expense ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = {
+                inspectedExpense = null
+                onDismissExpenseDetail()
+            },
+            sheetState = sheetState
+        ) {
+            ExpenseDetailSheetContent(
+                expense = expense,
+                household = state.household,
+                receiptViewerState = receiptViewerState,
+                onDelete = {
+                    onDeleteExpense(expense)
+                    inspectedExpense = null
+                    onDismissExpenseDetail()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PerPersonBalanceCardsRow(
+    rows: List<MemberSheetRow>,
+    currentMemberId: String,
+    currencySymbol: String
+) {
+    val extended = RoomLedgerThemeTokens.extended
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("per_person_balances_row")
+    ) {
+        items(rows, key = { it.memberId }) { row ->
+            val isMe = row.memberId == currentMemberId
+            val isCreditor = row.thisMonthPendingCents < 0L
+            val isDebtor = row.thisMonthPendingCents > 0L
+
+            val badgeBg = when {
+                isCreditor -> extended.positiveContainer
+                isDebtor -> extended.negativeContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }
+            val badgeFg = when {
+                isCreditor -> extended.positive
+                isDebtor -> extended.negative
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val statusLabel = when {
+                isCreditor -> "Owed ${MonthlyLedgerCalculator.formatMoney(-row.thisMonthPendingCents, currencySymbol)}"
+                isDebtor -> "Owes ${MonthlyLedgerCalculator.formatMoney(row.thisMonthPendingCents, currencySymbol)}"
+                else -> "Settled up"
+            }
+
+            Surface(
+                modifier = Modifier
+                    .width(172.dp)
+                    .testTag("balance_card_${row.memberId}"),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = if (isMe) 1.5.dp else 1.dp,
+                    color = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                ),
+                tonalElevation = if (isMe) 2.dp else 1.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MemberAvatar(name = row.name, colorHex = row.avatarColorHex, size = 32.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = row.name,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isMe) {
+                                Text(
+                                    text = "You",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Spent this month",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = MonthlyLedgerCalculator.formatMoney(row.spentCents, currencySymbol),
+                            style = MonoAmountMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (row.lastMonthBalanceCents != 0L) {
+                            Text(
+                                text = "Carryover: ${MonthlyLedgerCalculator.formatMoney(row.lastMonthBalanceCents, currencySymbol)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = badgeBg,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = badgeFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupedMonthlyExpensesCard(
+    monthLabel: String,
+    groupedExpenses: Map<ExpenseCategory, List<Expense>>,
+    monthTotalCents: Long,
+    totalCount: Int,
+    memberNameResolver: (String) -> String,
+    currencySymbol: String,
+    onExpenseClick: (Expense) -> Unit,
+    onAddExpense: () -> Unit
+) {
+    // Expand categories that contain expenses by default; users can collapse/expand each group
+    var collapsedCategories by remember(monthLabel) { mutableStateOf(setOf<ExpenseCategory>()) }
+
+    LedgerCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dashboard_grouped_expenses_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$monthLabel Expenses",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = if (totalCount == 0) {
+                            "Grouped by category"
+                        } else {
+                            "$totalCount ${if (totalCount == 1) "item" else "items"} grouped by category"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = onAddExpense,
+                    modifier = Modifier.testTag("dashboard_add_expense_inline")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add")
+                }
+            }
+
+            if (totalCount == 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Receipt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Text(
+                            text = "No expenses logged for $monthLabel yet",
+                            style = MaterialTheme.typography.titleSmall,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "Snap a receipt or log House Rent, Electricity, Internet, or Groceries to populate this month's ledger.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        FilledTonalButton(
+                            onClick = onAddExpense,
+                            modifier = Modifier.testTag("empty_add_expense_button")
+                        ) {
+                            Text("Log First Expense")
+                        }
+                    }
+                }
+            } else {
+                val nonEmptyCategories = ExpenseCategory.entries.filter {
+                    !groupedExpenses[it].isNullOrEmpty()
+                }
+                nonEmptyCategories.forEachIndexed { idx, cat ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                    }
+                    val catItems = groupedExpenses[cat].orEmpty()
+                    val catTotal = catItems.sumOf { it.totalCents }
+                    val fraction = if (monthTotalCents > 0L) {
+                        (catTotal.toFloat() / monthTotalCents.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val isExpanded = cat !in collapsedCategories
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Compact clickable Category Group Header (>=48dp touch target)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable {
+                                    collapsedCategories = if (isExpanded) {
+                                        collapsedCategories + cat
+                                    } else {
+                                        collapsedCategories - cat
+                                    }
+                                }
+                                .padding(vertical = 4.dp)
+                                .testTag("dashboard_cat_header_${cat.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CategoryBadgeIcon(category = cat, size = 34.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = cat.label,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            shape = RoundedCornerShape(999.dp)
+                                        ) {
+                                            Text(
+                                                text = "${catItems.size}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = MonthlyLedgerCalculator.formatMoney(catTotal, currencySymbol),
+                                        style = MonoAmountCompact.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { fraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = categoryAccentColor(cat),
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (isExpanded) "Collapse ${cat.label}" else "Expand ${cat.label}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        // Compact Expense Rows inside this category
+                        AnimatedVisibility(
+                            visible = isExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                catItems.forEachIndexed { rowIdx, exp ->
+                                    if (rowIdx > 0) {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                        )
+                                    }
+                                    CompactDashboardExpenseRow(
+                                        expense = exp,
+                                        payerName = memberNameResolver(exp.paidByMemberId),
+                                        currencySymbol = currencySymbol,
+                                        onClick = { onExpenseClick(exp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactDashboardExpenseRow(
+    expense: Expense,
+    payerName: String,
+    currencySymbol: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp)
+            .testTag("dashboard_expense_row_${expense.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = expense.title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (expense.hasReceipt) {
+                    Icon(
+                        imageVector = Icons.Rounded.Receipt,
+                        contentDescription = "Receipt attached",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+            val subtitle = buildList {
+                add("Paid by $payerName")
+                if (!expense.receiptDateLabel.isNullOrBlank()) add(expense.receiptDateLabel)
+                else if (!expense.note.isNullOrBlank()) add(expense.note)
+            }.joinToString(" · ")
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = MonthlyLedgerCalculator.formatMoney(expense.totalCents, currencySymbol),
+            style = MonoAmountCompact.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun NudgeAlertCard(
+    nudge: PaymentNudge,
+    senderName: String,
+    currencySymbol: String,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        color = RoomLedgerThemeTokens.extended.warningContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.NotificationsActive,
+                contentDescription = "Payment reminder",
+                tint = RoomLedgerThemeTokens.extended.warning
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Reminder from $senderName · ${MonthlyLedgerCalculator.formatMoney(nudge.amountCents, currencySymbol)}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = nudge.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            TextButton(onClick = onDismiss) {
+                Text("Got it")
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetPositionHeroCard(
+    totalCents: Long,
+    perPersonCents: Long,
+    myPendingCents: Long,
+    currencySymbol: String,
+    expenseCount: Int
+) {
+    val extended = RoomLedgerThemeTokens.extended
+    val statusText = when {
+        myPendingCents < 0L -> "You are owed ${MonthlyLedgerCalculator.formatMoney(-myPendingCents, currencySymbol)}"
+        myPendingCents > 0L -> "You owe ${MonthlyLedgerCalculator.formatMoney(myPendingCents, currencySymbol)}"
+        else -> "You're all settled up"
+    }
+    val statusColor = when {
+        myPendingCents < 0L -> Color(0xFF6EE7B7)
+        myPendingCents > 0L -> Color(0xFFFCA5A5)
+        else -> Color(0xFFA7F3D0)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(extended.heroStart, extended.heroEnd)
+                )
+            )
+            .padding(20.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "MONTHLY TOTAL SPENDING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFCBD5E1)
+                )
+                Surface(
+                    color = Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = "$expenseCount ${if (expenseCount == 1) "entry" else "entries"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = MonthlyLedgerCalculator.formatMoney(totalCents, currencySymbol),
+                style = MonoAmountHero,
+                color = Color.White
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Per Person Avg",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Text(
+                        text = MonthlyLedgerCalculator.formatMoney(perPersonCents, currencySymbol),
+                        style = MonoAmountMedium,
+                        color = Color.White
+                    )
+                }
+                Surface(
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonthlySheetTableCard(
+    rows: List<MemberSheetRow>,
+    totalSpentCents: Long,
+    totalLastMonthCents: Long,
+    totalPendingCents: Long,
+    currentMemberId: String,
+    currencySymbol: String
+) {
+    val extended = RoomLedgerThemeTokens.extended
+    LedgerCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Roommate Balance Sheet",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "- owed to you / + you owe",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Member",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1.25f)
+                )
+                Text(
+                    text = "Spending",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Last Mo.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(0.95f)
+                )
+                Text(
+                    text = "Pending",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1.05f)
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            rows.forEach { row ->
+                val pendingColor = when {
+                    row.thisMonthPendingCents < 0L -> extended.positive
+                    row.thisMonthPendingCents > 0L -> extended.negative
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1.25f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MemberAvatar(name = row.name, colorHex = row.avatarColorHex, size = 26.dp)
+                        Text(
+                            text = if (row.memberId == currentMemberId) "${row.name} (You)" else row.name,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = MonthlyLedgerCalculator.formatMoney(row.spentCents, currencySymbol),
+                        style = MonoAmountCompact,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = MonthlyLedgerCalculator.formatMoney(row.lastMonthBalanceCents, currencySymbol),
+                        style = MonoAmountCompact,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(0.95f)
+                    )
+                    Text(
+                        text = MonthlyLedgerCalculator.formatMoney(row.thisMonthPendingCents, currencySymbol),
+                        style = MonoAmountCompact.copy(fontWeight = FontWeight.Bold),
+                        color = pendingColor,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1.05f)
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Total",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1.25f)
+                )
+                Text(
+                    text = MonthlyLedgerCalculator.formatMoney(totalSpentCents, currencySymbol),
+                    style = MonoAmountCompact.copy(fontWeight = FontWeight.Bold),
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = MonthlyLedgerCalculator.formatMoney(totalLastMonthCents, currencySymbol),
+                    style = MonoAmountCompact,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(0.95f)
+                )
+                Text(
+                    text = MonthlyLedgerCalculator.formatMoney(totalPendingCents, currencySymbol),
+                    style = MonoAmountCompact.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1.05f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestedSettlementsCard(
+    transfers: List<SuggestedTransfer>,
+    currencySymbol: String,
+    onSettleClick: (SuggestedTransfer) -> Unit,
+    onRemindClick: (SuggestedTransfer) -> Unit
+) {
+    val extended = RoomLedgerThemeTokens.extended
+    LedgerCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Payments,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Automatic Debt Settlement",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+
+            if (transfers.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .background(extended.positiveContainer)
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "All settled",
+                        tint = extended.positive
+                    )
+                    Column {
+                        Text(
+                            text = "Everyone is squared up!",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "No pending transfers needed for this month.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                transfers.forEachIndexed { idx, transfer ->
+                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = transfer.fromName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = "pays",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = transfer.toName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = MonthlyLedgerCalculator.formatMoney(transfer.amountCents, currencySymbol),
+                                style = MonoAmountMedium,
+                                color = extended.negative
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onSettleClick(transfer) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settle_transfer_${idx}")
+                            ) {
+                                Text("Settle Up")
+                            }
+                            OutlinedButton(
+                                onClick = { onRemindClick(transfer) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("remind_transfer_${idx}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Remind")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettleUpDialog(
+    transfer: SuggestedTransfer,
+    currencySymbol: String,
+    onDismiss: () -> Unit,
+    onConfirm: (Long, String?) -> Unit
+) {
+    var amountText by remember(transfer) {
+        mutableStateOf(String.format(Locale.US, "%.2f", transfer.amountCents / 100.0))
+    }
+    var note by remember { mutableStateOf("") }
+    val parsedCents = MonthlyLedgerCalculator.parseAmountExpressionToCents(amountText)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Record Settlement") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "${transfer.fromName} pays ${transfer.toName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Amount ($currencySymbol)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it.take(160) },
+                    label = { Text("Payment note (optional)") },
+                    placeholder = { Text("e.g., Zelle, Venmo, Cash") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (parsedCents != null && parsedCents > 0L) {
+                        onConfirm(parsedCents, note.takeIf { it.isNotBlank() })
+                    }
+                },
+                enabled = parsedCents != null && parsedCents > 0L
+            ) {
+                Text("Confirm Payment")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}

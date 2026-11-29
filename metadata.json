@@ -1,0 +1,6 @@
+{
+  "name": "RoomLedger",
+  "description": "Shared roommate expense tracker with monthly balance sheets, carryover balances, recurring bill splitting, AI receipt scanning with date/time/location metadata, and automated debt settlement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

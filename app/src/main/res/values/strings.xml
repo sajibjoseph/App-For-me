@@ -1,0 +1,49 @@
+<resources>
+    <string name="app_name">RoomLedger</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Sheet</string>
+    <string name="nav_history">History</string>
+    <string name="nav_bills">Bills</string>
+    <string name="nav_room">Room</string>
+
+    <!-- Auth & Onboarding -->
+    <string name="auth_headline">Split rent, groceries, and bills without spreadsheet headaches</string>
+    <string name="auth_subtitle">Roommates join instantly with a Homeowner Code and username—only the homeowner needs to sign in.</string>
+    <string name="auth_sign_in_google">Homeowner Sign in with Google (Gmail)</string>
+    <string name="auth_join_roommate_title">Join as Roommate</string>
+    <string name="auth_homeowner_code_label">Homeowner Code</string>
+    <string name="auth_username_label">Your Username</string>
+    <string name="auth_enter_room_button">Enter Room</string>
+    <string name="onboarding_title">Set up your home</string>
+    <string name="onboarding_create_tab">Create Room</string>
+    <string name="onboarding_join_tab">Join with Code</string>
+    <string name="onboarding_room_name_label">Household Name</string>
+    <string name="onboarding_roommates_hint">Roommates (optional, comma-separated)</string>
+    <string name="onboarding_create_button">Create Home &amp; Get Code</string>
+    <string name="onboarding_code_label">Homeowner Code</string>
+    <string name="onboarding_join_button">Join Household</string>
+
+    <!-- Actions & Labels -->
+    <string name="action_scan_add">Add Expense</string>
+    <string name="action_take_photo">Camera</string>
+    <string name="action_pick_gallery">Gallery</string>
+    <string name="action_settle">Settle</string>
+    <string name="action_remind">Remind</string>
+    <string name="action_share_sheet">Share monthly sheet</string>
+    <string name="action_save_expense">Save Expense</string>
+    <string name="action_sign_out">Sign Out</string>
+
+    <!-- Categories -->
+    <string name="cat_house_rent">House Rent</string>
+    <string name="cat_electricity">Electricity &amp; Utilities</string>
+    <string name="cat_internet">Internet</string>
+    <string name="cat_food_groceries">Food &amp; Groceries</string>
+    <string name="cat_other">Household &amp; Other</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_payments_name">Payment Reminders</string>
+    <string name="notif_channel_payments_desc">Payment nudges and recurring bill due alerts</string>
+    <string name="notif_channel_activity_name">Household Activity</string>
+    <string name="notif_channel_activity_desc">New roommate expenses, receipts, and settlements</string>
+</resources>
