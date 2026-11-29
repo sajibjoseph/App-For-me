@@ -26,7 +26,9 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
@@ -77,12 +79,15 @@ private val ROOM_CURRENCY_CHOICES = listOf("$", "€", "£", "৳", "₹", "C$")
 @Composable
 fun RoomScreen(
     state: HouseholdUiState.Ready,
+    webInviteUrl: String,
     onUpdateHouseholdSettings: (name: String, currencySymbol: String) -> Unit,
     onAddRoommate: (name: String, openingBalanceCents: Long) -> Unit,
     onUpdateRoommate: (memberId: String, name: String, openingBalanceCents: Long) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onShareInviteCode: (String) -> Unit,
     onCopiedCode: () -> Unit,
+    onCopiedWebLink: () -> Unit,
+    onOpenWebApp: (String) -> Unit,
     onExitSession: () -> Unit
 ) {
     val context = LocalContext.current
@@ -201,6 +206,64 @@ fun RoomScreen(
                             Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Share")
+                        }
+                    }
+
+                    // Direct Web App Link for iPhone / Desktop / Non-Android roommates
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Language,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Web App Link (iPhone & Desktop)",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            Text(
+                                text = webInviteUrl,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(webInviteUrl))
+                                        onCopiedWebLink()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("copy_web_link_button")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Copy Link")
+                                }
+                                FilledTonalButton(
+                                    onClick = { onOpenWebApp(webInviteUrl) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("open_web_app_button")
+                                ) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text("Open Web")
+                                }
+                            }
                         }
                     }
                 }

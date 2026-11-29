@@ -25,13 +25,16 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
@@ -56,8 +59,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -103,6 +108,11 @@ fun SettingsSheetContent(
     state: HouseholdUiState.Ready,
     themeMode: AppThemeMode,
     onChangeThemeMode: (AppThemeMode) -> Unit,
+    webAppBaseUrl: String,
+    webInviteUrl: String,
+    onUpdateWebAppUrl: (String) -> Boolean,
+    onCopyWebLink: () -> Unit,
+    onOpenWebApp: (String) -> Unit,
     onUpdateHouseholdSettings: (name: String, currencySymbol: String) -> Unit,
     onUpdateRentElectricityRule: (rentIncludesElectricity: Boolean, fixedRentCents: Long, allowRoommatesRentSplit: Boolean?) -> Unit,
     onLogCombinedRentElectricity: () -> Unit,
@@ -117,6 +127,7 @@ fun SettingsSheetContent(
     onExitSession: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val sym = state.household.currencySymbol
 
     var roomName by remember(state.household.name) { mutableStateOf(state.household.name) }
@@ -647,7 +658,128 @@ fun SettingsSheetContent(
             }
         }
 
-        // 4. Notifications
+        // 4. Web App Access (Same Firebase API for Android + iPhone + Desktop)
+        run {
+            var editingUrl by remember { mutableStateOf(false) }
+            var urlDraft by remember(webAppBaseUrl) { mutableStateOf(webAppBaseUrl) }
+            var urlError by remember { mutableStateOf<String?>(null) }
+
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Web App Access",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Same live database for iPhone & browser users.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                editingUrl = !editingUrl
+                                urlError = null
+                            },
+                            modifier = Modifier.testTag("settings_edit_web_url_button")
+                        ) {
+                            Text(if (editingUrl) "Done" else "Edit URL")
+                        }
+                    }
+
+                    Text(
+                        text = webInviteUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (editingUrl) {
+                        OutlinedTextField(
+                            value = urlDraft,
+                            onValueChange = {
+                                urlError = null
+                                urlDraft = it.take(240)
+                            },
+                            label = { Text("Web App HTTPS URL") },
+                            placeholder = { Text("https://gen-lang-client-0389003474.web.app") },
+                            isError = urlError != null,
+                            supportingText = urlError?.let { msg -> { Text(msg) } },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_web_url_input")
+                        )
+                        Button(
+                            onClick = {
+                                if (onUpdateWebAppUrl(urlDraft)) {
+                                    editingUrl = false
+                                    urlError = null
+                                } else {
+                                    urlError = "Enter a valid https:// web address."
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_save_web_url_button")
+                        ) {
+                            Text("Save Web App URL")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(webInviteUrl))
+                                onCopyWebLink()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_copy_web_link_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy Link")
+                        }
+                        FilledTonalButton(
+                            onClick = { onOpenWebApp(webInviteUrl) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_open_web_app_button")
+                        ) {
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open Web")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Notifications
         LedgerCard(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier

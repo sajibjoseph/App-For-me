@@ -1,6 +1,8 @@
 package com.example.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -78,6 +80,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.core.AppThemeMode
 import com.example.core.RoommateSessionStore
+import com.example.core.WebAppLinkStore
 import com.example.core.authStateFlow
 import com.example.core.signOutSafely
 import com.example.data.model.ExpenseCategory
@@ -262,11 +265,24 @@ private fun ActiveHouseholdHost(
     val uiState by householdViewModel.uiState.collectAsStateWithLifecycle()
     val isBusy by householdViewModel.isActionBusy.collectAsStateWithLifecycle()
     val receiptViewerState by householdViewModel.receiptViewerState.collectAsStateWithLifecycle()
+    val webAppLinkStore = remember(context) { WebAppLinkStore(context) }
+    val webAppBaseUrl by webAppLinkStore.baseUrl.collectAsStateWithLifecycle()
     var showAddExpenseSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showAddFixedBillFromSettings by remember { mutableStateOf(false) }
     var editingBillFromSettings by remember { mutableStateOf<RecurringBill?>(null) }
     var showLastMonthBalancesDialog by remember { mutableStateOf(false) }
+
+    val openWebAppUrl: (String) -> Unit = { rawUrl ->
+        val safeUrl = WebAppLinkStore.sanitizeHttpsUrl(rawUrl)
+        if (safeUrl != null) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+            } catch (_: ActivityNotFoundException) {
+                scope.launch { snackbarHostState.showSnackbar("No web browser found on this device.") }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         householdViewModel.snackbarEvents.collect { msg ->
@@ -529,25 +545,34 @@ private fun ActiveHouseholdHost(
                                     )
                                 }
                                 composable(TopDestination.ROOM.route) {
+                                    val webInviteUrl = WebAppLinkStore.buildInviteUrl(webAppBaseUrl, current.household.inviteCode)
                                     RoomScreen(
                                         state = current,
+                                        webInviteUrl = webInviteUrl,
                                         onUpdateHouseholdSettings = householdViewModel::updateHouseholdSettings,
                                         onAddRoommate = householdViewModel::addRoommate,
                                         onUpdateRoommate = householdViewModel::updateRoommate,
                                         onToggleNotifications = householdViewModel::setNotificationsEnabled,
                                         onShareInviteCode = { code ->
-                                            val shareText = "Join our ${current.household.name} expense ledger on RoomLedger! No sign-up needed—just enter Homeowner Code: $code and your username."
+                                            val directLink = WebAppLinkStore.buildInviteUrl(webAppBaseUrl, code)
+                                            val shareText = "Join our ${current.household.name} expense ledger on RoomLedger! No sign-up needed—enter Homeowner Code: $code and your username.\n\nOn iPhone or Desktop? Open the Web App directly:\n$directLink"
                                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                                 type = "text/plain"
                                                 putExtra(Intent.EXTRA_TEXT, shareText)
                                             }
-                                            context.startActivity(Intent.createChooser(sendIntent, "Share Homeowner Code"))
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share Homeowner Code & Web Link"))
                                         },
                                         onCopiedCode = {
                                             scope.launch {
                                                 snackbarHostState.showSnackbar("Homeowner code copied!")
                                             }
                                         },
+                                        onCopiedWebLink = {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Web App invite link copied!")
+                                            }
+                                        },
+                                        onOpenWebApp = openWebAppUrl,
                                         onExitSession = performExitSession
                                     )
                                 }
@@ -591,6 +616,19 @@ private fun ActiveHouseholdHost(
                         state = current,
                         themeMode = themeMode,
                         onChangeThemeMode = onChangeThemeMode,
+                        webAppBaseUrl = webAppBaseUrl,
+                        webInviteUrl = WebAppLinkStore.buildInviteUrl(webAppBaseUrl, current.household.inviteCode),
+                        onUpdateWebAppUrl = { newUrl ->
+                            val ok = webAppLinkStore.updateBaseUrl(newUrl)
+                            if (ok) {
+                                scope.launch { snackbarHostState.showSnackbar("Web App URL updated!") }
+                            }
+                            ok
+                        },
+                        onCopyWebLink = {
+                            scope.launch { snackbarHostState.showSnackbar("Web App invite link copied!") }
+                        },
+                        onOpenWebApp = openWebAppUrl,
                         onUpdateHouseholdSettings = householdViewModel::updateHouseholdSettings,
                         onUpdateRentElectricityRule = householdViewModel::updateRentElectricityRule,
                         onLogCombinedRentElectricity = {
