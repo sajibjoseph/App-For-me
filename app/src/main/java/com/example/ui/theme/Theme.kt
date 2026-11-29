@@ -25,6 +25,7 @@ data class RoomLedgerExtendedColors(
     val heroEnd: Color,
     val heroGlow: Color,
     val cardBorder: Color,
+    val nestedCard: Color,
     val subtleShadow: Color,
     val isDark: Boolean
 )
@@ -42,6 +43,7 @@ val LocalExtendedColors = staticCompositionLocalOf {
         heroEnd = Charcoal700,
         heroGlow = Slate400,
         cardBorder = Slate200,
+        nestedCard = Slate50,
         subtleShadow = Color(0x12090B0E),
         isDark = false
     )
@@ -73,20 +75,20 @@ private val LightColorScheme = lightColorScheme(
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Slate100,
+    primary = SurfaceWhite,
     onPrimary = Obsidian950,
     primaryContainer = DarkSelectedContainer,
-    onPrimaryContainer = Slate100,
+    onPrimaryContainer = SurfaceWhite,
     secondary = Slate300,
     onSecondary = Obsidian950,
     secondaryContainer = DarkSelectedContainer,
-    onSecondaryContainer = Slate100,
+    onSecondaryContainer = SurfaceWhite,
     tertiary = Slate400,
     onTertiary = Obsidian950,
     background = Obsidian950,
-    onBackground = Slate100,
+    onBackground = SurfaceWhite,
     surface = DarkCardSurface,
-    onSurface = Slate100,
+    onSurface = SurfaceWhite,
     surfaceVariant = DarkCardElevated,
     onSurfaceVariant = Slate400,
     outline = Charcoal600,
@@ -109,6 +111,7 @@ private val LightExtendedColors = RoomLedgerExtendedColors(
     heroEnd = Charcoal700,
     heroGlow = Slate300,
     cardBorder = Slate200,
+    nestedCard = Color(0xFFF8FAFC),
     subtleShadow = Color(0x14090B0E),
     isDark = false
 )
@@ -125,6 +128,7 @@ private val DarkExtendedColors = RoomLedgerExtendedColors(
     heroEnd = Charcoal700,
     heroGlow = Slate300,
     cardBorder = DarkCardBorder,
+    nestedCard = DarkCardNested,
     subtleShadow = Color(0x3D000000),
     isDark = true
 )

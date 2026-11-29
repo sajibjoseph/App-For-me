@@ -452,12 +452,12 @@ private fun ActiveHouseholdHost(
                             if (currentRoute == TopDestination.HOME.route || currentRoute == TopDestination.HISTORY.route) {
                                 ExtendedFloatingActionButton(
                                     onClick = openAddExpense,
-                                    shape = RoundedCornerShape(18.dp),
+                                    shape = RoundedCornerShape(999.dp),
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
                                     elevation = FloatingActionButtonDefaults.elevation(
-                                        defaultElevation = 4.dp,
-                                        pressedElevation = 8.dp
+                                        defaultElevation = 6.dp,
+                                        pressedElevation = 10.dp
                                     ),
                                     icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                                     text = { Text("Add Expense") },

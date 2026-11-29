@@ -35,6 +35,7 @@ import {
   Schema
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-ai.js";
 import { DEFAULT_FIREBASE_CONFIG } from "./firebase-config.js";
+import { renderQrToCanvas } from "./qr.js";
 
 const THEME_KEY = "roomledger_theme_mode";
 const ROOMMATE_SESSION_KEY = "roomledger_roommate_session";
@@ -42,15 +43,15 @@ const WEB_CONFIG_OVERRIDE_KEY = "roomledger_firebase_web_config";
 const CANONICAL_WEB_APP_URL = "https://room-ledger-marfa.web.app";
 
 const CATEGORIES = [
-  { id: "HOUSE_RENT", label: "House Rent" },
-  { id: "ELECTRICITY", label: "Electricity & Utilities" },
-  { id: "INTERNET", label: "Internet" },
-  { id: "FOOD_GROCERIES", label: "Food & Groceries" },
-  { id: "OTHER", label: "Household & Other" }
+  { id: "HOUSE_RENT", label: "House Rent", shortLabel: "Rent", pillClass: "cat-rent" },
+  { id: "ELECTRICITY", label: "Electricity & Utilities", shortLabel: "Electricity", pillClass: "cat-elec" },
+  { id: "INTERNET", label: "Internet", shortLabel: "Internet", pillClass: "cat-net" },
+  { id: "FOOD_GROCERIES", label: "Food & Groceries", shortLabel: "Food", pillClass: "cat-food" },
+  { id: "OTHER", label: "Household & Other", shortLabel: "Other", pillClass: "cat-other" }
 ];
 
 const state = {
-  theme: localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light",
+  theme: localStorage.getItem(THEME_KEY) || "dark",
   authView: "main", // "main" | "email"
   emailMode: "signin", // "signin" | "signup"
   onboardingMode: readCodeFromUrl() ? "join" : "join", // "join" | "create"
@@ -66,10 +67,13 @@ const state = {
   settlements: [],
   recurringBills: [],
   selectedMonthKey: currentMonthKey(),
-  activeTab: "sheet", // "sheet" | "expenses" | "bills" | "settings"
-  modal: null, // null | "add_expense" | "settle" | "receipt" | "confirm"
+  activeTab: "sheet", // "sheet" | "history" | "bills" | "room"
+  historySearch: "",
+  historyCategory: "ALL",
+  modal: null, // null | "add_expense" | "settle" | "receipt" | "expense_detail" | "confirm"
   settleTarget: null,
   receiptModal: null,
+  expenseDetail: null,
   confirmDialog: null,
   prefillCode: readCodeFromUrl()
 };
@@ -1770,9 +1774,21 @@ function renderAddExpenseModal() {
   const metadataContainer = el("div", { class: "meta-strip hidden" });
   const lineItemsContainer = el("div", { class: "item-chip-list hidden" });
 
-  const receiptImgEl = el("img", { class: "receipt-preview-img", alt: "Receipt photo preview" });
-  const receiptPreviewWrap = el("div", { class: "receipt-preview-wrap hidden" }, [
+  const receiptImgEl = el("img", { class: "receipt-preview-img", alt: "Receipt photo preview — click to enlarge" });
+  const receiptClickBox = el("div", {
+    class: "receipt-click-box",
+    title: "Click to enlarge receipt",
+    onClick: () => {
+      if (receiptImgEl.src) {
+        openEnlargedReceiptLightbox(receiptImgEl.src, titleInput.value.trim() || "Receipt Preview");
+      }
+    }
+  }, [
     receiptImgEl,
+    el("span", { class: "receipt-enlarge-hint", text: "⤢ Click to enlarge" })
+  ]);
+  const receiptPreviewWrap = el("div", { class: "receipt-preview-wrap hidden" }, [
+    receiptClickBox,
     el("div", { class: "row-between", style: "padding:8px 10px" }, [
       el("span", { class: "label-xs", text: "RECEIPT READY" }),
       el("div", { class: "row" }, [
@@ -2154,6 +2170,88 @@ function renderAddExpenseModal() {
   ]);
 }
 
+function openEnlargedReceiptLightbox(imgSrc, title) {
+  if (!imgSrc) return;
+  const existing = document.getElementById("rl-receipt-lightbox");
+  if (existing) existing.remove();
+
+  let zoom = 1;
+  const imgEl = el("img", {
+    class: "receipt-lightbox-img",
+    src: imgSrc,
+    alt: title ? `Enlarged receipt for ${title}` : "Enlarged receipt photo"
+  });
+  const zoomLabel = el("button", {
+    type: "button",
+    class: "receipt-zoom-reset",
+    title: "Reset zoom to 100%",
+    text: "100%"
+  });
+
+  const applyZoom = (nextZoom) => {
+    zoom = Math.max(1, Math.min(4, Math.round(nextZoom * 100) / 100));
+    imgEl.style.transform = `scale(${zoom})`;
+    imgEl.classList.toggle("is-zoomed", zoom > 1.01);
+    zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+  };
+
+  imgEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyZoom(zoom > 1.05 ? 1 : 2);
+  });
+  zoomLabel.addEventListener("click", () => applyZoom(1));
+
+  const close = () => {
+    document.removeEventListener("keydown", onKeyDown);
+    overlay.remove();
+  };
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") close();
+  };
+  document.addEventListener("keydown", onKeyDown);
+
+  const stage = el("div", {
+    class: "receipt-lightbox-stage",
+    onClick: (e) => {
+      if (e.target === stage) close();
+    }
+  }, [imgEl]);
+
+  const overlay = el("div", { id: "rl-receipt-lightbox", class: "receipt-lightbox" }, [
+    el("div", { class: "receipt-lightbox-topbar" }, [
+      el("span", { class: "receipt-lightbox-title", text: title || "Receipt" }),
+      el("button", {
+        type: "button",
+        class: "receipt-back-btn",
+        text: "↙ Back to Normal",
+        onClick: close
+      })
+    ]),
+    stage,
+    el("div", { class: "receipt-lightbox-bar" }, [
+      el("div", { class: "receipt-zoom-pill" }, [
+        el("button", {
+          type: "button",
+          class: "receipt-zoom-btn",
+          title: "Zoom out",
+          text: "−",
+          onClick: () => applyZoom(zoom - 0.5)
+        }),
+        zoomLabel,
+        el("button", {
+          type: "button",
+          class: "receipt-zoom-btn",
+          title: "Zoom in",
+          text: "+",
+          onClick: () => applyZoom(zoom + 0.5)
+        })
+      ])
+    ])
+  ]);
+
+  document.body.appendChild(overlay);
+}
+
 function renderReceiptModal() {
   const rm = state.receiptModal;
   if (!rm) return null;
@@ -2162,6 +2260,7 @@ function renderReceiptModal() {
     state.receiptModal = null;
     render();
   };
+  const imgSrc = rm.base64 ? `data:${rm.mimeType};base64,${rm.base64}` : null;
   return el("div", { class: "modal-backdrop", onClick: (e) => { if (e.target.classList.contains("modal-backdrop")) close(); } }, [
     el("div", { class: "modal-card" }, [
       el("div", { class: "row-between" }, [
@@ -2172,11 +2271,18 @@ function renderReceiptModal() {
         ? el("p", { class: "muted", text: "Loading receipt photo..." })
         : rm.error
           ? el("div", { class: "banner banner-error", text: rm.error })
-          : el("img", {
-              class: "receipt-full-img",
-              src: `data:${rm.mimeType};base64,${rm.base64}`,
-              alt: `Receipt for ${rm.title}`
-            })
+          : el("div", {
+              class: "receipt-click-box",
+              title: "Click to enlarge receipt",
+              onClick: () => openEnlargedReceiptLightbox(imgSrc, rm.title || "Receipt Photo")
+            }, [
+              el("img", {
+                class: "receipt-full-img",
+                src: imgSrc,
+                alt: `Receipt for ${rm.title}`
+              }),
+              el("span", { class: "receipt-enlarge-hint", text: "⤢ Click to enlarge" })
+            ])
     ])
   ]);
 }
@@ -2248,6 +2354,159 @@ function renderSettleModal() {
   ]);
 }
 
+function categoryMeta(catId) {
+  return CATEGORIES.find((c) => c.id === catId) || CATEGORIES[CATEGORIES.length - 1];
+}
+
+function buildExpenseSubtitle(hh, exp) {
+  const parts = [`Paid by ${memberName(hh, exp.paidByMemberId)}`];
+  const merchant = (exp.merchant || "").trim();
+  const title = (exp.title || "").trim();
+  if (merchant && merchant.toLowerCase() !== title.toLowerCase()) {
+    parts.push(merchant);
+  }
+  const note = (exp.note || "").trim();
+  if (note && note.toLowerCase() !== merchant.toLowerCase()) {
+    parts.push(note);
+  }
+  return parts.join(" · ");
+}
+
+async function openExpenseDetailWeb(exp, autoEnlargeReceipt = false) {
+  state.expenseDetail = {
+    expense: exp,
+    receiptLoading: Boolean(exp.hasReceipt),
+    receiptError: null,
+    receiptBase64: null,
+    receiptMimeType: "image/jpeg"
+  };
+  state.modal = "expense_detail";
+  render();
+
+  if (exp.hasReceipt && state.household) {
+    try {
+      const snap = await getDoc(doc(db, "households", state.household.id, "receipts", exp.id));
+      if (!state.expenseDetail || state.expenseDetail.expense.id !== exp.id) return;
+      if (snap.exists() && snap.data().imageBase64) {
+        state.expenseDetail.receiptBase64 = snap.data().imageBase64;
+        state.expenseDetail.receiptMimeType = snap.data().mimeType || "image/jpeg";
+        state.expenseDetail.receiptLoading = false;
+        render();
+        if (autoEnlargeReceipt) {
+          openEnlargedReceiptLightbox(
+            `data:${state.expenseDetail.receiptMimeType};base64,${state.expenseDetail.receiptBase64}`,
+            exp.title || "Receipt"
+          );
+        }
+        return;
+      } else {
+        state.expenseDetail.receiptLoading = false;
+        state.expenseDetail.receiptError = "Receipt photo not found.";
+      }
+    } catch (err) {
+      if (!state.expenseDetail || state.expenseDetail.expense.id !== exp.id) return;
+      state.expenseDetail.receiptLoading = false;
+      state.expenseDetail.receiptError = err.message || "Could not load receipt photo.";
+    }
+    render();
+  }
+}
+
+function renderExpenseDetailModal() {
+  const detail = state.expenseDetail;
+  const hh = state.household;
+  if (!detail || !hh) return null;
+  const exp = detail.expense;
+  const sym = hh.currencySymbol || "$";
+  const cat = categoryMeta(exp.category);
+  const close = () => {
+    state.modal = null;
+    state.expenseDetail = null;
+    render();
+  };
+  const metaBits = [
+    exp.receiptDateLabel ? `Date: ${exp.receiptDateLabel}` : null,
+    exp.receiptTimeLabel ? `Time: ${exp.receiptTimeLabel}` : null,
+    exp.receiptLocationLabel ? `Location: ${exp.receiptLocationLabel}` : null
+  ].filter(Boolean);
+
+  const splitEntries = Object.entries(exp.splits || {});
+  const lineItems = Array.isArray(exp.lineItems) ? exp.lineItems : [];
+  const receiptSrc = detail.receiptBase64 ? `data:${detail.receiptMimeType};base64,${detail.receiptBase64}` : null;
+
+  return el("div", { class: "modal-backdrop", onClick: (e) => { if (e.target.classList.contains("modal-backdrop")) close(); } }, [
+    el("div", { class: "modal-card" }, [
+      el("div", { class: "row-between" }, [
+        el("div", { class: "row", style: "flex-wrap:wrap" }, [
+          el("span", { class: `cat-pill ${cat.pillClass}`, text: cat.shortLabel }),
+          exp.hasReceipt ? el("span", { class: "receipt-pill", text: "Receipt" }) : null
+        ]),
+        el("button", { class: "btn btn-ghost", text: "Close", onClick: close })
+      ]),
+      el("div", { class: "row-between", style: "align-items:flex-start" }, [
+        el("div", { style: "min-width:0" }, [
+          el("h2", { class: "title-lg", text: exp.title }),
+          el("p", { class: "muted", text: buildExpenseSubtitle(hh, exp) })
+        ]),
+        el("span", { class: "mono title-lg", text: formatMoney(exp.totalCents, sym) })
+      ]),
+      metaBits.length > 0
+        ? el("div", { class: "meta-strip" }, metaBits.map((line) => el("div", { class: "meta-line", text: line })))
+        : null,
+      exp.hasReceipt
+        ? (detail.receiptLoading
+            ? el("div", { class: "banner banner-info", text: "Loading receipt photo..." })
+            : detail.receiptError
+              ? el("div", { class: "banner banner-error", text: detail.receiptError })
+              : receiptSrc
+                ? el("div", {
+                    class: "receipt-click-box",
+                    title: "Click to enlarge receipt",
+                    onClick: () => openEnlargedReceiptLightbox(receiptSrc, exp.title || "Receipt")
+                  }, [
+                    el("img", {
+                      class: "receipt-full-img",
+                      src: receiptSrc,
+                      alt: `Receipt for ${exp.title}`
+                    }),
+                    el("span", { class: "receipt-enlarge-hint", text: "⤢ Click to enlarge" })
+                  ])
+                : null)
+        : null,
+      splitEntries.length > 0
+        ? el("div", { class: "meta-strip" }, [
+            el("span", { class: "label-xs", text: "SPLIT BREAKDOWN" }),
+            ...splitEntries.map(([memberId, shareCents]) =>
+              el("div", { class: "meta-line" }, [
+                el("span", { text: memberName(hh, memberId) }),
+                el("span", { class: "mono", text: formatMoney(shareCents, sym) })
+              ])
+            )
+          ])
+        : null,
+      lineItems.length > 0
+        ? el("div", { class: "meta-strip" }, [
+            el("span", { class: "label-xs", text: `RECEIPT ITEMS (${lineItems.length})` }),
+            ...lineItems.map((it) =>
+              el("div", { class: "meta-line" }, [
+                el("span", { text: it.name || "Item" }),
+                el("span", { class: "mono", text: formatMoney(it.amountCents || 0, sym) })
+              ])
+            )
+          ])
+        : null,
+      el("button", {
+        class: "btn btn-danger-outline btn-full",
+        text: "Delete Expense",
+        onClick: async () => {
+          await deleteExpenseWeb(exp);
+          close();
+        }
+      })
+    ])
+  ]);
+}
+
 function renderDashboard() {
   const hh = state.household;
   const sym = hh.currencySymbol || "$";
@@ -2257,6 +2516,7 @@ function renderDashboard() {
   const myId = activeActorId();
   const myRow = summary.memberRows.find((r) => r.memberId === myId);
   const isHouseOwner = isHouseOwnerSession();
+  const displayUserName = myRow?.name || state.userProfile?.displayName || state.firebaseUser?.displayName || "Member";
 
   const myPending = myRow?.thisMonthPendingCents || 0;
   const statusText = myPending < 0
@@ -2266,23 +2526,39 @@ function renderDashboard() {
       : "You're all settled up";
   const statusDotColor = myPending < 0 ? "#4ade80" : myPending > 0 ? "#fb7185" : "#e5e7eb";
 
+  const navItems = [
+    { id: "sheet", label: "Sheet", icon: "📊" },
+    { id: "history", label: "History", icon: "🧾" },
+    { id: "bills", label: "Bills", icon: "🔁" },
+    { id: "room", label: "Room", icon: "🏠" }
+  ];
+
+  const toggleTheme = () => {
+    applyTheme(state.theme === "light" ? "dark" : "light");
+    render();
+  };
+
+  const openAddExpense = () => {
+    state.modal = "add_expense";
+    render();
+  };
+
   const mainChildren = [
-    // Header
-    el("div", { class: "row-between", style: "margin-bottom:14px" }, [
-      el("div", {}, [
-        el("h1", { class: "title-lg", text: hh.name }),
-        el("p", { class: "muted", text: `${summary.memberRows.length} roommates · Code ${hh.inviteCode}` })
-      ]),
+    // Mobile Compact Brand Bar (hidden on desktop where Sidebar is shown)
+    el("div", { class: "mobile-top-bar" }, [
       el("div", { class: "row" }, [
-        el("button", {
-          class: "btn btn-primary",
-          text: "+ Expense",
-          onClick: () => {
-            state.modal = "add_expense";
-            render();
-          }
-        })
-      ])
+        el("span", { class: "brand-badge", text: "RL" }),
+        el("div", {}, [
+          el("div", { class: "title-md", text: hh.name }),
+          el("div", { class: "muted", text: `${displayUserName} · Code ${hh.inviteCode}` })
+        ])
+      ]),
+      el("button", {
+        class: "theme-circle-btn",
+        title: state.theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
+        text: state.theme === "dark" ? "☀" : "🌙",
+        onClick: toggleTheme
+      })
     ])
   ];
 
@@ -2414,53 +2690,123 @@ function renderDashboard() {
             ))
       ])
     );
-  } else if (state.activeTab === "expenses") {
-    mainChildren.push(
-      el("div", { class: "card col" }, [
-        el("div", { class: "row-between" }, [
-          el("h2", { class: "title-md", text: `${summary.monthLabel} Expenses (${summary.monthExpenses.length})` }),
-          el("button", {
-            class: "btn btn-tonal btn-sm",
-            text: "+ Add",
-            onClick: () => { state.modal = "add_expense"; render(); }
+  } else if (state.activeTab === "history") {
+    const q = (state.historySearch || "").trim().toLowerCase();
+    const filteredExpenses = summary.monthExpenses.filter((exp) => {
+      const catOk = state.historyCategory === "ALL" || exp.category === state.historyCategory;
+      const queryOk = !q ||
+        (exp.title || "").toLowerCase().includes(q) ||
+        (exp.merchant || "").toLowerCase().includes(q) ||
+        (exp.note || "").toLowerCase().includes(q) ||
+        (exp.receiptLocationLabel || "").toLowerCase().includes(q) ||
+        memberName(hh, exp.paidByMemberId).toLowerCase().includes(q);
+      return catOk && queryOk;
+    });
+
+    const searchInput = el("input", {
+      class: "history-search-input",
+      type: "search",
+      placeholder: "Search expenses by title, merchant, or note...",
+      value: state.historySearch
+    });
+    const listContainer = el("div", { class: "expense-card-list" });
+    const countHeading = el("h2", { class: "title-md", text: `Expenses (${filteredExpenses.length})` });
+
+    const renderFilteredList = () => {
+      const term = (state.historySearch || "").trim().toLowerCase();
+      const rows = summary.monthExpenses.filter((exp) => {
+        const catOk = state.historyCategory === "ALL" || exp.category === state.historyCategory;
+        const queryOk = !term ||
+          (exp.title || "").toLowerCase().includes(term) ||
+          (exp.merchant || "").toLowerCase().includes(term) ||
+          (exp.note || "").toLowerCase().includes(term) ||
+          (exp.receiptLocationLabel || "").toLowerCase().includes(term) ||
+          memberName(hh, exp.paidByMemberId).toLowerCase().includes(term);
+        return catOk && queryOk;
+      });
+      countHeading.textContent = `Expenses (${rows.length})`;
+      listContainer.replaceChildren();
+      if (rows.length === 0) {
+        listContainer.appendChild(
+          el("p", {
+            class: "muted",
+            style: "padding:16px 4px",
+            text: term || state.historyCategory !== "ALL"
+              ? "No matching expenses found."
+              : `No expenses logged for ${summary.monthLabel} yet.`
           })
+        );
+        return;
+      }
+      for (const exp of rows) {
+        const cat = categoryMeta(exp.category);
+        listContainer.appendChild(
+          el("button", {
+            type: "button",
+            class: "expense-card",
+            onClick: () => openExpenseDetailWeb(exp)
+          }, [
+            el("div", { class: "expense-card-main" }, [
+              el("div", { class: "expense-card-top" }, [
+                el("span", { class: `cat-pill ${cat.pillClass}`, text: cat.shortLabel }),
+                el("span", { class: "expense-card-title", text: exp.title }),
+                exp.hasReceipt
+                  ? el("span", {
+                      class: "receipt-pill clickable-pill",
+                      title: "View enlarged receipt",
+                      text: "Receipt",
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        openExpenseDetailWeb(exp, true);
+                      }
+                    })
+                  : null
+              ]),
+              el("div", { class: "expense-card-sub", text: buildExpenseSubtitle(hh, exp) })
+            ]),
+            el("span", { class: "expense-card-amount mono", text: formatMoney(exp.totalCents, sym) })
+          ])
+        );
+      }
+    };
+
+    searchInput.addEventListener("input", (e) => {
+      state.historySearch = e.target.value;
+      renderFilteredList();
+    });
+    renderFilteredList();
+
+    mainChildren.push(
+      // Top Search & Category Filter Card
+      el("div", { class: "card col", style: "margin-bottom:16px;gap:14px" }, [
+        searchInput,
+        el("div", { class: "filter-pill-row" }, [
+          el("button", {
+            type: "button",
+            class: `filter-pill ${state.historyCategory === "ALL" ? "active" : ""}`,
+            text: "All",
+            onClick: () => { state.historyCategory = "ALL"; render(); }
+          }),
+          ...CATEGORIES.map((cat) =>
+            el("button", {
+              type: "button",
+              class: `filter-pill ${state.historyCategory === cat.id ? "active" : ""}`,
+              text: cat.shortLabel,
+              onClick: () => {
+                state.historyCategory = state.historyCategory === cat.id ? "ALL" : cat.id;
+                render();
+              }
+            })
+          )
+        ])
+      ]),
+      // Main Expenses Container Card
+      el("div", { class: "card col", style: "gap:14px" }, [
+        el("div", { class: "row-between" }, [
+          countHeading,
+          el("span", { class: "muted", text: summary.monthLabel })
         ]),
-        summary.monthExpenses.length === 0
-          ? el("p", { class: "muted", text: "No expenses logged for this month yet." })
-          : el("div", {}, summary.monthExpenses.map((exp) => {
-              const metaBits = [
-                exp.receiptDateLabel,
-                exp.receiptTimeLabel,
-                exp.receiptLocationLabel
-              ].filter(Boolean);
-              return el("div", { class: "expense-row" }, [
-                el("div", {}, [
-                  el("div", { class: "title-sm", text: exp.title }),
-                  el("div", {
-                    class: "muted",
-                    text: `${CATEGORIES.find((c) => c.id === exp.category)?.label || exp.category} · Paid by ${memberName(hh, exp.paidByMemberId)}`
-                  }),
-                  metaBits.length > 0
-                    ? el("div", { class: "muted", style: "font-size:11px;margin-top:2px", text: metaBits.join(" · ") })
-                    : null
-                ]),
-                el("div", { class: "row" }, [
-                  exp.hasReceipt
-                    ? el("button", {
-                        class: "btn btn-tonal btn-sm",
-                        text: "Photo",
-                        onClick: () => openReceiptViewerWeb(exp)
-                      })
-                    : null,
-                  el("span", { class: "mono title-sm", text: formatMoney(exp.totalCents, sym) }),
-                  el("button", {
-                    class: "btn btn-ghost",
-                    text: "Delete",
-                    onClick: () => deleteExpenseWeb(exp)
-                  })
-                ])
-              ]);
-            }))
+        listContainer
       ])
     );
   } else if (state.activeTab === "bills") {
@@ -2470,20 +2816,23 @@ function renderDashboard() {
         el("p", { class: "muted", text: "Synced in real time with your Android RoomLedger app." }),
         state.recurringBills.length === 0
           ? el("p", { class: "muted", text: "No fixed monthly bills configured yet." })
-          : el("div", {}, state.recurringBills.map((bill) =>
-              el("div", { class: "expense-row" }, [
-                el("div", {}, [
-                  el("div", { class: "title-sm", text: bill.title }),
-                  el("div", { class: "muted", text: `Day ${bill.dueDayOfMonth || 1} · Paid by ${memberName(hh, bill.paidByMemberId)}` })
+          : el("div", { class: "expense-card-list" }, state.recurringBills.map((bill) => {
+              const cat = categoryMeta(bill.category);
+              return el("div", { class: "expense-card", style: "cursor:default" }, [
+                el("div", { class: "expense-card-main" }, [
+                  el("div", { class: "expense-card-top" }, [
+                    el("span", { class: `cat-pill ${cat.pillClass}`, text: cat.shortLabel }),
+                    el("span", { class: "expense-card-title", text: bill.title })
+                  ]),
+                  el("div", { class: "expense-card-sub", text: `Day ${bill.dueDayOfMonth || 1} · Paid by ${memberName(hh, bill.paidByMemberId)}` })
                 ]),
-                el("span", { class: "mono title-sm", text: formatMoney(bill.amountCents, sym) })
-              ])
-            ))
+                el("span", { class: "expense-card-amount mono", text: formatMoney(bill.amountCents, sym) })
+              ]);
+            }))
       ])
     );
-  } else if (state.activeTab === "settings") {
+  } else if (state.activeTab === "room") {
     const shareUrl = `${CANONICAL_WEB_APP_URL}/?code=${hh.inviteCode}`;
-    const isHouseOwner = isHouseOwnerSession();
     const members = memberList(hh);
     mainChildren.push(
       el("div", { class: "card row-between", style: "margin-bottom:14px" }, [
@@ -2494,29 +2843,160 @@ function renderDashboard() {
         el("button", {
           class: "btn btn-tonal",
           text: state.theme === "light" ? "Dark Mode" : "Light Mode",
-          onClick: () => {
-            applyTheme(state.theme === "light" ? "dark" : "light");
-            render();
-          }
+          onClick: toggleTheme
         })
       ]),
-      el("div", { class: "card col", style: "margin-bottom:14px" }, [
-        el("span", { class: "label-xs", text: "SHAREABLE HOMEOWNER CODE & WEB LINK" }),
-        el("div", { class: "title-lg mono", text: hh.inviteCode }),
-        el("p", { class: "muted mono", style: "word-break:break-all", text: shareUrl }),
-        el("button", {
-          class: "btn btn-tonal btn-full",
-          text: "Copy Direct Web Invite Link",
+      (() => {
+        const spacedCode = String(hh.inviteCode || "").trim().toUpperCase().split("").join(" ");
+
+        const copyToClipboard = async (text) => {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+
+        const codeCopyBtn = el("button", {
+          type: "button",
+          class: "invite-code-copy-btn",
+          title: "Copy homeowner code",
+          "aria-label": "Copy homeowner code",
+          text: "⧉"
+        });
+        codeCopyBtn.addEventListener("click", async () => {
+          await copyToClipboard(hh.inviteCode);
+          codeCopyBtn.classList.add("copied");
+          codeCopyBtn.textContent = "✓";
+          showToast("Homeowner code copied!");
+          setTimeout(() => {
+            codeCopyBtn.classList.remove("copied");
+            codeCopyBtn.textContent = "⧉";
+          }, 2000);
+        });
+
+        const copyLinkBtn = el("button", {
+          type: "button",
+          class: "invite-footer-btn",
+          text: "🔗 Copy Link"
+        });
+
+        const markLinkCopied = () => {
+          copyLinkBtn.classList.add("copied");
+          copyLinkBtn.textContent = "✓ Copied!";
+          setTimeout(() => {
+            copyLinkBtn.classList.remove("copied");
+            copyLinkBtn.textContent = "🔗 Copy Link";
+          }, 2000);
+        };
+
+        const openQrPopup = () => {
+          const existing = document.getElementById("rl-qr-popup");
+          if (existing) existing.remove();
+
+          const canvas = document.createElement("canvas");
+          try {
+            renderQrToCanvas(canvas, shareUrl, 240);
+          } catch {
+            // fallback handled gracefully
+          }
+
+          const closeQr = () => {
+            document.removeEventListener("keydown", onEsc);
+            backdrop.remove();
+          };
+          const onEsc = (e) => {
+            if (e.key === "Escape") closeQr();
+          };
+          document.addEventListener("keydown", onEsc);
+
+          const backdrop = el("div", {
+            id: "rl-qr-popup",
+            class: "modal-backdrop",
+            onClick: (e) => { if (e.target === backdrop) closeQr(); }
+          }, [
+            el("div", { class: "modal-card", style: "max-width:360px;text-align:center;align-items:center" }, [
+              el("h2", { class: "title-lg", text: `Join ${hh.name}` }),
+              el("div", { class: "qr-canvas-frame" }, [canvas]),
+              el("p", {
+                class: "muted",
+                text: "Scan to join on iPhone, Android, or Web. App link copied to clipboard."
+              }),
+              el("button", {
+                type: "button",
+                class: "btn btn-primary btn-full",
+                text: "Close",
+                onClick: closeQr
+              })
+            ])
+          ]);
+          document.body.appendChild(backdrop);
+        };
+
+        copyLinkBtn.addEventListener("click", async () => {
+          await copyToClipboard(shareUrl);
+          markLinkCopied();
+          showToast("App invite link copied!");
+        });
+
+        const qrBtn = el("button", {
+          type: "button",
+          class: "invite-footer-btn",
+          text: "⊞ QR Code",
           onClick: async () => {
-            try {
-              await navigator.clipboard.writeText(shareUrl);
-              showToast("Web invite link copied!");
-            } catch {
-              showToast("Copy link: " + shareUrl);
-            }
+            await copyToClipboard(shareUrl);
+            markLinkCopied();
+            showToast("App invite link copied!");
+            openQrPopup();
           }
-        })
-      ]),
+        });
+
+        const shareInviteBtn = el("button", {
+          type: "button",
+          class: "invite-share-cta",
+          text: "↪ Share Invite",
+          onClick: async () => {
+            await copyToClipboard(shareUrl);
+            markLinkCopied();
+            if (navigator.share) {
+              try {
+                await navigator.share({
+                  title: `Join ${hh.name} on RoomLedger`,
+                  text: `Join our RoomLedger household "${hh.name}". Sign in with Google (Gmail) or Email and enter code ${hh.inviteCode}:`,
+                  url: shareUrl
+                });
+                return;
+              } catch {
+                // User cancelled or share unavailable; link already copied
+              }
+            }
+            showToast("App invite link copied!");
+          }
+        });
+
+        return el("div", { class: "invite-card" }, [
+          el("div", { class: "invite-card-body" }, [
+            el("div", { class: "invite-header" }, [
+              el("div", {}, [
+                el("div", { class: "label-xs", text: "INVITE ROOMMATES" }),
+                el("div", { class: "title-lg", style: "margin-top:2px", text: hh.name })
+              ]),
+              el("span", { class: "invite-verified-pill", text: "Verified Join" })
+            ]),
+            el("div", { class: "invite-code-pill" }, [
+              el("span", { class: "invite-code-text mono", text: spacedCode }),
+              codeCopyBtn
+            ]),
+            shareInviteBtn
+          ]),
+          el("div", { class: "invite-footer" }, [
+            qrBtn,
+            el("div", { class: "invite-footer-divider" }),
+            copyLinkBtn
+          ])
+        ]);
+      })(),
       el("div", { class: "card col", style: "margin-bottom:14px" }, [
         el("div", { class: "row-between" }, [
           el("h2", { class: "title-md", text: `Roommates (${members.length})` }),
@@ -2608,25 +3088,78 @@ function renderDashboard() {
     );
   }
 
-  return el("div", {}, [
-    el("div", { class: "app-shell" }, mainChildren),
-    el("nav", { class: "bottom-nav" }, [
-      el("div", { class: "bottom-nav-inner" }, [
-        ["sheet", "Sheet"],
-        ["expenses", "Expenses"],
-        ["bills", "Bills"],
-        ["settings", "Settings"]
-      ].map(([id, label]) =>
+  return el("div", { class: "workspace-layout" }, [
+    // Desktop Left Sidebar
+    el("aside", { class: "sidebar" }, [
+      el("div", { class: "sidebar-brand-row" }, [
+        el("div", { class: "sidebar-brand-left" }, [
+          el("span", { class: "brand-badge", text: "RL" }),
+          el("div", { class: "sidebar-brand-text" }, [
+            el("span", { class: "sidebar-brand-name", text: "RoomLedger" }),
+            el("span", { class: "sidebar-brand-user", text: displayUserName })
+          ])
+        ]),
         el("button", {
-          class: `nav-btn ${state.activeTab === id ? "active" : ""}`,
-          text: label,
-          onClick: () => { state.activeTab = id; render(); }
+          type: "button",
+          class: "theme-circle-btn",
+          title: state.theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
+          text: state.theme === "dark" ? "☀" : "🌙",
+          onClick: toggleTheme
+        })
+      ]),
+      el("nav", { class: "sidebar-nav" }, navItems.map((item) =>
+        el("button", {
+          type: "button",
+          class: `sidebar-item ${state.activeTab === item.id ? "active" : ""}`,
+          onClick: () => { state.activeTab = item.id; render(); }
+        }, [
+          el("span", { text: item.icon }),
+          el("span", { text: item.label })
+        ])
+      )),
+      el("div", { class: "sidebar-footer" }, [
+        el("button", {
+          type: "button",
+          class: "btn btn-primary btn-full",
+          text: "+ Add Expense",
+          onClick: openAddExpense
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-outline btn-full",
+          text: "Sign Out",
+          onClick: exitSession
+        })
+      ])
+    ]),
+    // Main Content Area
+    el("main", { class: "app-main" }, [
+      el("div", { class: "app-shell" }, mainChildren)
+    ]),
+    // Mobile Bottom Nav
+    el("nav", { class: "bottom-nav" }, [
+      el("div", { class: "bottom-nav-inner" }, navItems.map((item) =>
+        el("button", {
+          type: "button",
+          class: `nav-btn ${state.activeTab === item.id ? "active" : ""}`,
+          text: item.label,
+          onClick: () => { state.activeTab = item.id; render(); }
         })
       ))
     ]),
+    // Floating Bottom-Right Pill FAB
+    (state.activeTab === "sheet" || state.activeTab === "history")
+      ? el("button", {
+          type: "button",
+          class: "fab-add-expense",
+          text: "+ Add Expense",
+          onClick: openAddExpense
+        })
+      : null,
     state.modal === "add_expense" ? renderAddExpenseModal() : null,
     state.modal === "settle" ? renderSettleModal() : null,
     state.modal === "receipt" ? renderReceiptModal() : null,
+    state.modal === "expense_detail" ? renderExpenseDetailModal() : null,
     state.modal === "confirm" ? renderConfirmModal() : null
   ]);
 }

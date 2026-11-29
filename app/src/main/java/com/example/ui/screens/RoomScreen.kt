@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.RoommateEntry
 import com.example.domain.MonthlyLedgerCalculator
 import com.example.service.NotificationHelper
+import com.example.ui.components.InviteRoommatesCard
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.MemberAvatar
 import com.example.ui.components.ledgerChoiceChipBorder
@@ -172,113 +173,16 @@ fun RoomScreen(
             }
         }
 
-        // Shareable Homeowner Code Card
+        // Compact Invite Roommates Card (Code copy + Share Invite / QR Code / Copy Link)
         item {
-            LedgerCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "HOMEOWNER CODE",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = state.household.inviteCode,
-                        style = MonoAmountHero,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Share this code with your roommates. They sign in with Google (Gmail) or Email and enter this code to join securely.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilledTonalButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(state.household.inviteCode))
-                                onCopiedCode()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("copy_invite_code_button")
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Copy Code")
-                        }
-                        OutlinedButton(
-                            onClick = { onShareInviteCode(state.household.inviteCode) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("share_invite_code_button")
-                        ) {
-                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Share")
-                        }
-                    }
-
-                    // Direct Web App Link for iPhone / Desktop / Non-Android roommates
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Language,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Web App Link (iPhone & Desktop)",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                            Text(
-                                text = webInviteUrl,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(webInviteUrl))
-                                        onCopiedWebLink()
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("copy_web_link_button")
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Copy Link")
-                                }
-                                FilledTonalButton(
-                                    onClick = { onOpenWebApp(webInviteUrl) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("open_web_app_button")
-                                ) {
-                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(5.dp))
-                                    Text("Open Web")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            InviteRoommatesCard(
+                householdName = state.household.name,
+                inviteCode = state.household.inviteCode,
+                webInviteUrl = webInviteUrl,
+                onCopiedCode = onCopiedCode,
+                onCopiedAppLink = onCopiedWebLink,
+                onShareInvite = { onShareInviteCode(state.household.inviteCode) }
+            )
         }
 
         // Roommate Roster Header

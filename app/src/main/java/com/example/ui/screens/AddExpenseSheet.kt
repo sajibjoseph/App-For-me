@@ -8,7 +8,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
@@ -55,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -69,6 +73,7 @@ import com.example.data.model.ExpenseCategory
 import com.example.data.model.Household
 import com.example.data.model.SplitType
 import com.example.domain.MonthlyLedgerCalculator
+import com.example.ui.components.EnlargedReceiptDialog
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.categoryAccentColor
 import com.example.ui.components.categoryIcon
@@ -231,21 +236,51 @@ fun AddExpenseSheetContent(
                     }
                 }
 
+                var isPreviewEnlarged by remember(state.receiptUri) { mutableStateOf(false) }
+
                 AnimatedVisibility(visible = state.receiptUri != null) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(148.dp)
+                                .height(160.dp)
                                 .clip(MaterialTheme.shapes.small)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { isPreviewEnlarged = true }
+                                .testTag("enlarge_captured_receipt_button")
                         ) {
                             AsyncImage(
                                 model = state.receiptUri,
-                                contentDescription = "Selected receipt preview",
+                                contentDescription = "Selected receipt preview, tap to enlarge",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxWidth()
                             )
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xCC0A0D13),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.OpenInFull,
+                                        contentDescription = "Enlarge receipt",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Tap to enlarge",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -283,6 +318,20 @@ fun AddExpenseSheetContent(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        if (isPreviewEnlarged && state.receiptUri != null) {
+                            EnlargedReceiptDialog(
+                                title = state.title.ifBlank { "Receipt Preview" },
+                                onBackToNormal = { isPreviewEnlarged = false }
+                            ) { imageModifier ->
+                                AsyncImage(
+                                    model = state.receiptUri,
+                                    contentDescription = "Enlarged receipt preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = imageModifier
+                                )
                             }
                         }
 

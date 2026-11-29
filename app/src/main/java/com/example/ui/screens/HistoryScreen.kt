@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,12 +28,12 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,10 +41,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -60,11 +66,12 @@ import com.example.data.model.ExpenseCategory
 import com.example.data.model.Settlement
 import com.example.domain.MonthlyLedgerCalculator
 import com.example.ui.components.CategoryBadgeIcon
+import com.example.ui.components.CategoryOutlinePill
+import com.example.ui.components.EnlargedReceiptDialog
 import com.example.ui.components.LedgerCard
+import com.example.ui.components.ReceiptOutlinePill
 import com.example.ui.components.categoryAccentColor
 import com.example.ui.components.decodeBase64Bitmap
-import com.example.ui.components.ledgerChoiceChipBorder
-import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountCompact
 import com.example.ui.theme.MonoAmountMedium
 import com.example.ui.theme.RoomLedgerThemeTokens
@@ -82,10 +89,12 @@ fun HistoryScreen(
     onDeleteSettlement: (Settlement) -> Unit
 ) {
     val sym = state.household.currencySymbol
+    val extended = RoomLedgerThemeTokens.extended
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<ExpenseCategory?>(null) }
     var groupByCategory by remember { mutableStateOf(false) }
     var inspectedExpense by remember { mutableStateOf<Expense?>(null) }
+    var openReceiptEnlargedImmediately by remember { mutableStateOf(false) }
 
     val filteredExpenses = remember(state.summary.monthExpenses, searchQuery, selectedCategory) {
         state.summary.monthExpenses.filter { exp ->
@@ -106,177 +115,224 @@ fun HistoryScreen(
             .fillMaxSize()
             .testTag("history_screen_list"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Top Search & Category Filter Card
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "${state.summary.monthLabel} History",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    Text(
-                        text = "${filteredExpenses.size} expenses · ${state.summary.monthSettlements.size} settlements",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                FilterChip(
-                    selected = groupByCategory,
-                    onClick = { groupByCategory = !groupByCategory },
-                    label = { Text(if (groupByCategory) "Sheet View" else "Timeline", fontWeight = if (groupByCategory) FontWeight.SemiBold else FontWeight.Normal) },
-                    colors = ledgerChoiceChipColors(),
-                    border = ledgerChoiceChipBorder(groupByCategory),
-                    modifier = Modifier.testTag("toggle_history_grouping")
-                )
-            }
-        }
-
-        item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search store, note, location, or roommate...") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Search") },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("history_search_input")
-            )
-        }
-
-        // Category choice filter bar
-        item {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                item {
-                    val allSelected = selectedCategory == null
-                    FilterChip(
-                        selected = allSelected,
-                        onClick = { selectedCategory = null },
-                        label = { Text("All", fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal) },
-                        colors = ledgerChoiceChipColors(),
-                        border = ledgerChoiceChipBorder(allSelected)
-                    )
-                }
-                items(ExpenseCategory.entries) { cat ->
-                    val isSelected = selectedCategory == cat
-                    val accent = categoryAccentColor(cat)
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                        label = { Text(cat.shortLabel, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal) },
-                        colors = ledgerChoiceChipColors(selectedAccent = accent),
-                        border = ledgerChoiceChipBorder(isSelected, selectedAccent = accent),
-                        modifier = Modifier.testTag("filter_cat_${cat.name.lowercase()}")
-                    )
-                }
-            }
-        }
-
-        if (filteredExpenses.isEmpty() && state.summary.monthSettlements.isEmpty()) {
-            item {
-                LedgerCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = "Search expenses by title, merchant, or note...",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = extended.nestedCard,
+                            unfocusedContainerColor = extended.nestedCard,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+                            unfocusedBorderColor = extended.cardBorder
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .testTag("history_search_input")
+                    )
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Receipt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Text(
-                            text = "No transactions for ${state.summary.monthLabel}",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Tap Add Expense to scan a receipt or log a shared purchase.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        } else if (groupByCategory) {
-            ExpenseCategory.entries.forEach { cat ->
-                val group = filteredExpenses.filter { it.categoryEnum() == cat }
-                if (group.isNotEmpty()) {
-                    item(key = "header_${cat.name}") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = cat.label.uppercase(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
+                        item {
+                            HistoryFilterPill(
+                                label = "All",
+                                selected = selectedCategory == null,
+                                onClick = { selectedCategory = null },
+                                testTag = "filter_cat_all"
                             )
-                            Text(
-                                text = MonthlyLedgerCalculator.formatMoney(group.sumOf { it.totalCents }, sym),
-                                style = MonoAmountCompact,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        items(ExpenseCategory.entries) { cat ->
+                            val isSelected = selectedCategory == cat
+                            HistoryFilterPill(
+                                label = cat.shortLabel,
+                                selected = isSelected,
+                                onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                                testTag = "filter_cat_${cat.name.lowercase()}"
                             )
                         }
                     }
-                    items(group, key = { it.id }) { exp ->
-                        ExpenseRowCard(
-                            expense = exp,
-                            payerName = state.household.memberName(exp.paidByMemberId),
-                            currencySymbol = sym,
-                            onClick = {
-                                inspectedExpense = exp
-                                onInspectExpense(exp)
-                            }
-                        )
-                    }
                 }
             }
-        } else {
-            items(filteredExpenses, key = { it.id }) { exp ->
-                ExpenseRowCard(
-                    expense = exp,
-                    payerName = state.household.memberName(exp.paidByMemberId),
-                    currencySymbol = sym,
-                    onClick = {
-                        inspectedExpense = exp
-                        onInspectExpense(exp)
+        }
+
+        // Main Expenses Container Card
+        item {
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Expenses (${filteredExpenses.size})",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = state.summary.monthLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HistoryFilterPill(
+                            label = if (groupByCategory) "Grouped" else "Timeline",
+                            selected = groupByCategory,
+                            onClick = { groupByCategory = !groupByCategory },
+                            testTag = "toggle_history_grouping"
+                        )
                     }
-                )
+
+                    if (filteredExpenses.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp, horizontal = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Receipt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Text(
+                                text = if (searchQuery.isNotBlank() || selectedCategory != null) {
+                                    "No matching expenses"
+                                } else {
+                                    "No expenses for ${state.summary.monthLabel}"
+                                },
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Tap + Add Expense to scan a receipt or log a shared purchase.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (groupByCategory) {
+                        ExpenseCategory.entries.forEach { cat ->
+                            val group = filteredExpenses.filter { it.categoryEnum() == cat }
+                            if (group.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = cat.label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = categoryAccentColor(cat)
+                                    )
+                                    Text(
+                                        text = MonthlyLedgerCalculator.formatMoney(group.sumOf { it.totalCents }, sym),
+                                        style = MonoAmountCompact,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                group.forEach { exp ->
+                                    ExpenseRowCard(
+                                        expense = exp,
+                                        payerName = state.household.memberName(exp.paidByMemberId),
+                                        currencySymbol = sym,
+                                        onClick = {
+                                            openReceiptEnlargedImmediately = false
+                                            inspectedExpense = exp
+                                            onInspectExpense(exp)
+                                        },
+                                        onReceiptClick = {
+                                            openReceiptEnlargedImmediately = true
+                                            inspectedExpense = exp
+                                            onInspectExpense(exp)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        filteredExpenses.forEach { exp ->
+                            ExpenseRowCard(
+                                expense = exp,
+                                payerName = state.household.memberName(exp.paidByMemberId),
+                                currencySymbol = sym,
+                                onClick = {
+                                    openReceiptEnlargedImmediately = false
+                                    inspectedExpense = exp
+                                    onInspectExpense(exp)
+                                },
+                                onReceiptClick = {
+                                    openReceiptEnlargedImmediately = true
+                                    inspectedExpense = exp
+                                    onInspectExpense(exp)
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
 
         if (state.summary.monthSettlements.isNotEmpty() && selectedCategory == null) {
             item {
-                Text(
-                    text = "RECORDED SETTLEMENTS",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = RoomLedgerThemeTokens.extended.positive,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
-            }
-            items(state.summary.monthSettlements, key = { "settle_${it.id}" }) { settlement ->
-                SettlementRowCard(
-                    settlement = settlement,
-                    fromName = state.household.memberName(settlement.fromMemberId),
-                    toName = state.household.memberName(settlement.toMemberId),
-                    currencySymbol = sym,
-                    onDelete = { onDeleteSettlement(settlement) }
-                )
+                LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Settlements (${state.summary.monthSettlements.size})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = extended.positive
+                        )
+                        state.summary.monthSettlements.forEach { settlement ->
+                            SettlementRowCard(
+                                settlement = settlement,
+                                fromName = state.household.memberName(settlement.fromMemberId),
+                                toName = state.household.memberName(settlement.toMemberId),
+                                currencySymbol = sym,
+                                onDelete = { onDeleteSettlement(settlement) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -286,6 +342,7 @@ fun HistoryScreen(
         ModalBottomSheet(
             onDismissRequest = {
                 inspectedExpense = null
+                openReceiptEnlargedImmediately = false
                 onDismissExpenseDetail()
             },
             sheetState = sheetState
@@ -294,9 +351,11 @@ fun HistoryScreen(
                 expense = expense,
                 household = state.household,
                 receiptViewerState = receiptViewerState,
+                autoEnlargeReceipt = openReceiptEnlargedImmediately,
                 onDelete = {
                     onDeleteExpense(expense)
                     inspectedExpense = null
+                    openReceiptEnlargedImmediately = false
                     onDismissExpenseDetail()
                 }
             )
@@ -305,106 +364,124 @@ fun HistoryScreen(
 }
 
 @Composable
+private fun HistoryFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val extended = RoomLedgerThemeTokens.extended
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else extended.nestedCard,
+        border = if (selected) {
+            null
+        } else {
+            BorderStroke(1.dp, extended.cardBorder)
+        },
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ExpenseRowCard(
     expense: Expense,
     payerName: String,
     currencySymbol: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onReceiptClick: () -> Unit = onClick
 ) {
-    LedgerCard(
+    val extended = RoomLedgerThemeTokens.extended
+    val subtitle = remember(expense.id, payerName, expense.merchant, expense.note, expense.title) {
+        buildList {
+            add("Paid by $payerName")
+            val merchant = expense.merchant.trim()
+            if (merchant.isNotEmpty() && !merchant.equals(expense.title.trim(), ignoreCase = true)) {
+                add(merchant)
+            }
+            val note = expense.note?.trim().orEmpty()
+            if (note.isNotEmpty() && !note.equals(merchant, ignoreCase = true)) {
+                add(note)
+            }
+        }.joinToString(" · ")
+    }
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .testTag("expense_card_${expense.id}")
+            .testTag("expense_card_${expense.id}"),
+        shape = RoundedCornerShape(14.dp),
+        color = extended.nestedCard,
+        border = BorderStroke(1.dp, extended.cardBorder)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                CategoryBadgeIcon(category = expense.categoryEnum(), size = 40.dp)
-                Column(modifier = Modifier.weight(1f)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    CategoryOutlinePill(
+                        category = expense.categoryEnum(),
+                        modifier = Modifier.align(Alignment.CenterVertically)
+                    )
                     Text(
                         text = expense.title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
-                    Text(
-                        text = buildString {
-                            append("Paid by $payerName")
-                            if (!expense.note.isNullOrBlank()) {
-                                append(" · ${expense.note}")
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = MonthlyLedgerCalculator.formatMoney(expense.totalCents, currencySymbol),
-                        style = MonoAmountMedium
-                    )
-                    Text(
-                        text = expense.splitTypeEnum().label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            if (expense.hasReceipt || !expense.receiptLocationLabel.isNullOrBlank() || !expense.receiptDateLabel.isNullOrBlank()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
                     if (expense.hasReceipt) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Receipt,
-                                    contentDescription = "Receipt attached",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "Receipt",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                    val metaParts = listOfNotNull(
-                        expense.receiptDateLabel,
-                        expense.receiptTimeLabel,
-                        expense.receiptLocationLabel
-                    )
-                    if (metaParts.isNotEmpty()) {
-                        Text(
-                            text = metaParts.joinToString(" · "),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        ReceiptOutlinePill(
+                            modifier = Modifier
+                                .align(Alignment.CenterVertically)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onReceiptClick)
+                                .testTag("receipt_pill_${expense.id}")
                         )
                     }
                 }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
+
+            Text(
+                text = MonthlyLedgerCalculator.formatMoney(expense.totalCents, currencySymbol),
+                style = MonoAmountMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
@@ -418,7 +495,12 @@ private fun SettlementRowCard(
     onDelete: () -> Unit
 ) {
     val extended = RoomLedgerThemeTokens.extended
-    LedgerCard(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = extended.nestedCard,
+        border = BorderStroke(1.dp, extended.cardBorder)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -466,9 +548,22 @@ internal fun ExpenseDetailSheetContent(
     expense: Expense,
     household: com.example.data.model.Household,
     receiptViewerState: ReceiptViewerState,
+    autoEnlargeReceipt: Boolean = false,
     onDelete: () -> Unit
 ) {
     val sym = household.currencySymbol
+    var isReceiptEnlarged by remember(expense.id) { mutableStateOf(false) }
+    var didAutoEnlarge by remember(expense.id, autoEnlargeReceipt) { mutableStateOf(false) }
+
+    LaunchedEffect(receiptViewerState, autoEnlargeReceipt) {
+        if (autoEnlargeReceipt && !didAutoEnlarge && receiptViewerState is ReceiptViewerState.Loaded &&
+            receiptViewerState.receipt?.imageBase64 != null
+        ) {
+            didAutoEnlarge = true
+            isReceiptEnlarged = true
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -548,7 +643,7 @@ internal fun ExpenseDetailSheetContent(
             }
         }
 
-        // Synced receipt photo preview
+        // Synced receipt photo preview (tap to enlarge full-screen)
         if (expense.hasReceipt) {
             LedgerCard(modifier = Modifier.fillMaxWidth()) {
                 Box(
@@ -574,14 +669,60 @@ internal fun ExpenseDetailSheetContent(
                                 receiptViewerState.receipt?.imageBase64?.let { decodeBase64Bitmap(it) }
                             }
                             if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Uploaded receipt photo",
-                                    contentScale = ContentScale.Fit,
+                                Box(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .clip(MaterialTheme.shapes.medium)
-                                )
+                                        .clickable { isReceiptEnlarged = true }
+                                        .testTag("enlarge_receipt_preview_button")
+                                ) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Uploaded receipt photo, tap to enlarge",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xCC0A0D13),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.OpenInFull,
+                                                contentDescription = "Enlarge receipt",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Tap to enlarge",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (isReceiptEnlarged) {
+                                    EnlargedReceiptDialog(
+                                        title = expense.title,
+                                        onBackToNormal = { isReceiptEnlarged = false }
+                                    ) { imageModifier ->
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "Enlarged receipt photo",
+                                            contentScale = ContentScale.Fit,
+                                            modifier = imageModifier
+                                        )
+                                    }
+                                }
                             } else {
                                 Text("Receipt image unavailable", style = MaterialTheme.typography.bodySmall)
                             }
