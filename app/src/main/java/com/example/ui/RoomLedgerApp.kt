@@ -265,8 +265,6 @@ private fun ActiveHouseholdHost(
     val uiState by householdViewModel.uiState.collectAsStateWithLifecycle()
     val isBusy by householdViewModel.isActionBusy.collectAsStateWithLifecycle()
     val receiptViewerState by householdViewModel.receiptViewerState.collectAsStateWithLifecycle()
-    val webAppLinkStore = remember(context) { WebAppLinkStore(context) }
-    val webAppBaseUrl by webAppLinkStore.baseUrl.collectAsStateWithLifecycle()
     var showAddExpenseSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showAddFixedBillFromSettings by remember { mutableStateOf(false) }
@@ -545,16 +543,17 @@ private fun ActiveHouseholdHost(
                                     )
                                 }
                                 composable(TopDestination.ROOM.route) {
-                                    val webInviteUrl = WebAppLinkStore.buildInviteUrl(webAppBaseUrl, current.household.inviteCode)
+                                    val webInviteUrl = WebAppLinkStore.buildInviteUrl(current.household.inviteCode)
                                     RoomScreen(
                                         state = current,
                                         webInviteUrl = webInviteUrl,
                                         onUpdateHouseholdSettings = householdViewModel::updateHouseholdSettings,
                                         onAddRoommate = householdViewModel::addRoommate,
                                         onUpdateRoommate = householdViewModel::updateRoommate,
+                                        onKickRoommate = householdViewModel::kickRoommate,
                                         onToggleNotifications = householdViewModel::setNotificationsEnabled,
                                         onShareInviteCode = { code ->
-                                            val directLink = WebAppLinkStore.buildInviteUrl(webAppBaseUrl, code)
+                                            val directLink = WebAppLinkStore.buildInviteUrl(code)
                                             val shareText = "Join our ${current.household.name} expense ledger on RoomLedger! No sign-up needed—enter Homeowner Code: $code and your username.\n\nOn iPhone or Desktop? Open the Web App directly:\n$directLink"
                                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                                 type = "text/plain"
@@ -573,7 +572,8 @@ private fun ActiveHouseholdHost(
                                             }
                                         },
                                         onOpenWebApp = openWebAppUrl,
-                                        onExitSession = performExitSession
+                                        onExitSession = performExitSession,
+                                        onLeaveHousePermanently = householdViewModel::leaveOrDeleteHouseholdPermanently
                                     )
                                 }
                             }
@@ -616,15 +616,7 @@ private fun ActiveHouseholdHost(
                         state = current,
                         themeMode = themeMode,
                         onChangeThemeMode = onChangeThemeMode,
-                        webAppBaseUrl = webAppBaseUrl,
-                        webInviteUrl = WebAppLinkStore.buildInviteUrl(webAppBaseUrl, current.household.inviteCode),
-                        onUpdateWebAppUrl = { newUrl ->
-                            val ok = webAppLinkStore.updateBaseUrl(newUrl)
-                            if (ok) {
-                                scope.launch { snackbarHostState.showSnackbar("Web App URL updated!") }
-                            }
-                            ok
-                        },
+                        webInviteUrl = WebAppLinkStore.buildInviteUrl(current.household.inviteCode),
                         onCopyWebLink = {
                             scope.launch { snackbarHostState.showSnackbar("Web App invite link copied!") }
                         },
@@ -661,6 +653,10 @@ private fun ActiveHouseholdHost(
                         onExitSession = {
                             showSettingsSheet = false
                             performExitSession()
+                        },
+                        onLeaveHousePermanently = {
+                            showSettingsSheet = false
+                            householdViewModel.leaveOrDeleteHouseholdPermanently()
                         }
                     )
                 }

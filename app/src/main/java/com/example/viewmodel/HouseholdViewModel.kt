@@ -81,7 +81,10 @@ sealed interface HouseholdUiState {
         val allSettlements: List<Settlement>,
         val recurringBills: List<RecurringBill>,
         val activeNudges: List<PaymentNudge>
-    ) : HouseholdUiState
+    ) : HouseholdUiState {
+        val isHouseOwner: Boolean
+            get() = isHomeowner && household.createdByUid == currentMemberId
+    }
     data class Error(val message: String) : HouseholdUiState
 }
 
@@ -212,8 +215,10 @@ class HouseholdViewModel(
             if (activeSession.isHomeowner) {
                 HouseholdUiState.NeedsOnboarding(profile)
             } else {
-                HouseholdUiState.Error("This household is no longer available. Ask your homeowner for a fresh code.")
+                HouseholdUiState.Error("This household was deleted or is no longer available. Ask your homeowner for a fresh code.")
             }
+        } else if (!activeSession.isHomeowner && fixedMemberId != null && fixedMemberId !in household.members) {
+            HouseholdUiState.Error("You are no longer a member of ${household.name}. You were removed or left permanently.")
         } else {
             val currentMonth = MonthlyLedgerCalculator.currentMonthKey()
             val availableMonthKeys = buildSet {
@@ -431,6 +436,51 @@ class HouseholdViewModel(
                 _snackbarEvents.tryEmit("Updated roommate profile.")
             }.onFailure {
                 _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to update roommate.")
+            }
+        }
+    }
+
+    fun kickRoommate(memberId: String) {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        if (!ready.isHouseOwner) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.kickRoommate(ready.household, memberId)
+            _isActionBusy.value = false
+            res.onSuccess { removedName ->
+                _snackbarEvents.tryEmit("Removed $removedName permanently from ${ready.household.name}.")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to kick roommate.")
+            }
+        }
+    }
+
+    fun leaveOrDeleteHouseholdPermanently() {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        val houseName = ready.household.name
+        val isDeletingHouse = ready.isHouseOwner
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.leaveHouseholdPermanently(
+                household = ready.household,
+                memberId = ready.currentMemberId,
+                isHomeownerSession = ready.isHomeowner
+            )
+            _isActionBusy.value = false
+            res.onSuccess {
+                if (!ready.isHomeowner) {
+                    roommateSessionStore.clear()
+                } else {
+                    _snackbarEvents.tryEmit(
+                        if (isDeletingHouse) {
+                            "Deleted '$houseName' permanently."
+                        } else {
+                            "Left '$houseName' permanently."
+                        }
+                    )
+                }
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not complete request.")
             }
         }
     }

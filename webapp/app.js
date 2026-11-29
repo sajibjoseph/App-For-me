@@ -1,4 +1,4 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
 import {
   getAuth,
   onAuthStateChanged,
@@ -9,7 +9,7 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signOut
-} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
 import {
   getFirestore,
   doc,
@@ -23,13 +23,22 @@ import {
   where,
   onSnapshot,
   writeBatch,
+  deleteField,
+  arrayRemove,
   serverTimestamp
-} from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import {
+  getAI,
+  GoogleAIBackend,
+  getGenerativeModel,
+  Schema
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-ai.js";
 import { DEFAULT_FIREBASE_CONFIG } from "./firebase-config.js";
 
 const THEME_KEY = "roomledger_theme_mode";
 const ROOMMATE_SESSION_KEY = "roomledger_roommate_session";
 const WEB_CONFIG_OVERRIDE_KEY = "roomledger_firebase_web_config";
+const CANONICAL_WEB_APP_URL = "https://room-ledger-marfa.web.app";
 
 const CATEGORIES = [
   { id: "HOUSE_RENT", label: "House Rent" },
@@ -56,14 +65,28 @@ const state = {
   recurringBills: [],
   selectedMonthKey: currentMonthKey(),
   activeTab: "sheet", // "sheet" | "expenses" | "bills" | "settings"
-  modal: null, // null | "add_expense" | "settle" | "config"
+  modal: null, // null | "add_expense" | "settle" | "receipt" | "confirm"
   settleTarget: null,
+  receiptModal: null,
+  confirmDialog: null,
   prefillCode: readCodeFromUrl()
 };
 
+let firebaseApp = null;
+let receiptAiModel = null;
 let auth = null;
 let db = null;
 let unsubscribers = [];
+let activeCameraStream = null;
+
+function stopActiveCamera() {
+  if (activeCameraStream) {
+    for (const track of activeCameraStream.getTracks()) {
+      try { track.stop(); } catch { /* ignore */ }
+    }
+    activeCameraStream = null;
+  }
+}
 
 function applyTheme(mode) {
   state.theme = mode === "dark" ? "dark" : "light";
@@ -316,7 +339,32 @@ function subscribeHouseholdData(householdId, accessCode, homeownerUid) {
     onSnapshot(
       hhRef,
       (snap) => {
-        state.household = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+        if (!snap.exists()) {
+          state.household = null;
+          if (!homeownerUid && state.roommateSession) {
+            clearSubscriptions();
+            saveRoommateSession(null);
+            state.expenses = [];
+            state.settlements = [];
+            state.recurringBills = [];
+            showToast("This household was deleted by the homeowner.");
+          }
+          render();
+          return;
+        }
+        const hh = { id: snap.id, ...snap.data() };
+        if (!homeownerUid && state.roommateSession && !hh.members?.[state.roommateSession.memberId]) {
+          clearSubscriptions();
+          saveRoommateSession(null);
+          state.household = null;
+          state.expenses = [];
+          state.settlements = [];
+          state.recurringBills = [];
+          showToast("You were removed from this household.");
+          render();
+          return;
+        }
+        state.household = hh;
         render();
       },
       (err) => {
@@ -542,12 +590,469 @@ function activeActorId() {
   return state.firebaseUser ? state.firebaseUser.uid : state.roommateSession?.memberId || "";
 }
 
-async function saveExpenseWeb({ title, category, totalCents, paidByMemberId, note, splitRentAndElectricity }) {
+function isHouseOwnerSession() {
+  return Boolean(state.firebaseUser && state.household && state.firebaseUser.uid === state.household.createdByUid);
+}
+
+const MAX_RECEIPT_BASE64_CHARS = 520000;
+
+function encodeCanvasToBoundedJpegBase64(canvas, maxChars = MAX_RECEIPT_BASE64_CHARS, preferredQualities = [0.76, 0.62, 0.48, 0.36]) {
+  for (const q of preferredQualities) {
+    const dataUrl = canvas.toDataURL("image/jpeg", q);
+    const b64 = dataUrl.split(",")[1] || "";
+    if (b64.length > 0 && b64.length <= maxChars) {
+      return b64;
+    }
+  }
+  const small = document.createElement("canvas");
+  small.width = Math.max(1, Math.round(canvas.width * 0.65));
+  small.height = Math.max(1, Math.round(canvas.height * 0.65));
+  const ctx = small.getContext("2d");
+  ctx.drawImage(canvas, 0, 0, small.width, small.height);
+  const b64 = (small.toDataURL("image/jpeg", 0.42).split(",")[1] || "");
+  if (!b64 || b64.length > maxChars) {
+    throw new Error("Photo is too large to upload. Try a closer crop.");
+  }
+  return b64;
+}
+
+async function compressImageFileToJpegBase64(file, maxDim = 960) {
+  if (!file || !file.type || !file.type.startsWith("image/")) {
+    throw new Error("Please select a valid image file.");
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    throw new Error("Image file is too large (max 20 MB).");
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("Could not read image photo."));
+      i.src = objectUrl;
+    });
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const archiveB64 = encodeCanvasToBoundedJpegBase64(canvas);
+
+    // Build an ultra-compact ~40-65KB 640px JPEG specifically for instant OCR
+    const ocrScale = Math.min(1, 640 / Math.max(canvas.width, canvas.height));
+    const ocrCanvas = document.createElement("canvas");
+    ocrCanvas.width = Math.max(1, Math.round(canvas.width * ocrScale));
+    ocrCanvas.height = Math.max(1, Math.round(canvas.height * ocrScale));
+    ocrCanvas.getContext("2d").drawImage(canvas, 0, 0, ocrCanvas.width, ocrCanvas.height);
+    const ocrB64 = encodeCanvasToBoundedJpegBase64(ocrCanvas, 120000, [0.68, 0.54, 0.42]);
+    return { archiveB64, ocrB64 };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function captureVideoFrameToJpegBase64(videoEl) {
+  const vw = videoEl.videoWidth || 1280;
+  const vh = videoEl.videoHeight || 720;
+  const scale = Math.min(1, 960 / Math.max(vw, vh));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(vw * scale));
+  canvas.height = Math.max(1, Math.round(vh * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+  const archiveB64 = encodeCanvasToBoundedJpegBase64(canvas);
+
+  const ocrScale = Math.min(1, 640 / Math.max(canvas.width, canvas.height));
+  const ocrCanvas = document.createElement("canvas");
+  ocrCanvas.width = Math.max(1, Math.round(canvas.width * ocrScale));
+  ocrCanvas.height = Math.max(1, Math.round(canvas.height * ocrScale));
+  ocrCanvas.getContext("2d").drawImage(canvas, 0, 0, ocrCanvas.width, ocrCanvas.height);
+  const ocrB64 = encodeCanvasToBoundedJpegBase64(ocrCanvas, 120000, [0.68, 0.54, 0.42]);
+  return { archiveB64, ocrB64 };
+}
+
+function formatReceiptDate(dateObj) {
+  return dateObj.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+function formatReceiptTime(dateObj) {
+  return dateObj.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+}
+
+function parseExifDateString(raw) {
+  const m = /^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})/.exec(String(raw || "").trim());
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function readAscii(view, offset, length) {
+  let out = "";
+  const end = Math.min(view.byteLength, offset + length);
+  for (let i = offset; i < end; i++) {
+    const code = view.getUint8(i);
+    if (code === 0) break;
+    out += String.fromCharCode(code);
+  }
+  return out;
+}
+
+function readRational(view, offset, littleEndian) {
+  if (offset + 8 > view.byteLength) return null;
+  const num = view.getUint32(offset, littleEndian);
+  const den = view.getUint32(offset + 4, littleEndian);
+  return den ? num / den : 0;
+}
+
+async function parseJpegExifMetadata(file) {
+  if (!file || typeof file.arrayBuffer !== "function") return null;
+  try {
+    const slice = file.slice ? file.slice(0, 131072) : file;
+    const buf = await slice.arrayBuffer();
+    const view = new DataView(buf);
+    if (view.byteLength < 12 || view.getUint16(0, false) !== 0xffd8) return null;
+
+    let offset = 2;
+    while (offset + 4 <= view.byteLength) {
+      const marker = view.getUint16(offset, false);
+      offset += 2;
+      if (marker === 0xffda || marker === 0xffd9) break;
+      const segLen = view.getUint16(offset, false);
+      if (segLen < 2 || offset + segLen > view.byteLength) break;
+
+      if (marker === 0xffe1 && segLen > 8 && readAscii(view, offset + 2, 4) === "Exif") {
+        const tiffStart = offset + 8;
+        if (tiffStart + 8 > view.byteLength) return null;
+        const endianMark = view.getUint16(tiffStart, false);
+        const le = endianMark === 0x4949;
+        if (!le && endianMark !== 0x4d4d) return null;
+        const firstIfdOffset = view.getUint32(tiffStart + 4, le);
+
+        let dateObj = null;
+        let exifIfdPtr = null;
+        let gpsIfdPtr = null;
+
+        const scanIfd = (ifdRelOffset, onEntry) => {
+          const base = tiffStart + ifdRelOffset;
+          if (base + 2 > view.byteLength) return;
+          const count = view.getUint16(base, le);
+          for (let i = 0; i < count; i++) {
+            const entry = base + 2 + i * 12;
+            if (entry + 12 > view.byteLength) break;
+            const tag = view.getUint16(entry, le);
+            const type = view.getUint16(entry + 2, le);
+            const numValues = view.getUint32(entry + 4, le);
+            const valOffset = entry + 8;
+            onEntry(tag, type, numValues, valOffset);
+          }
+        };
+
+        const readTagAscii = (numValues, valOffset) => {
+          if (numValues <= 4) return readAscii(view, valOffset, numValues);
+          const ptr = tiffStart + view.getUint32(valOffset, le);
+          return readAscii(view, ptr, Math.min(numValues, 64));
+        };
+
+        scanIfd(firstIfdOffset, (tag, _type, numValues, valOffset) => {
+          if (tag === 0x0132 && !dateObj) {
+            dateObj = parseExifDateString(readTagAscii(numValues, valOffset));
+          } else if (tag === 0x8769) {
+            exifIfdPtr = view.getUint32(valOffset, le);
+          } else if (tag === 0x8825) {
+            gpsIfdPtr = view.getUint32(valOffset, le);
+          }
+        });
+
+        if (exifIfdPtr) {
+          scanIfd(exifIfdPtr, (tag, _type, numValues, valOffset) => {
+            if (tag === 0x9003) {
+              const orig = parseExifDateString(readTagAscii(numValues, valOffset));
+              if (orig) dateObj = orig;
+            }
+          });
+        }
+
+        let latitude = null;
+        let longitude = null;
+        if (gpsIfdPtr) {
+          let latRef = "N";
+          let lngRef = "E";
+          let latDms = null;
+          let lngDms = null;
+          scanIfd(gpsIfdPtr, (tag, _type, numValues, valOffset) => {
+            if (tag === 0x0001) latRef = readTagAscii(numValues, valOffset).toUpperCase() || "N";
+            if (tag === 0x0003) lngRef = readTagAscii(numValues, valOffset).toUpperCase() || "E";
+            if (tag === 0x0002 && numValues >= 3) {
+              const ptr = tiffStart + view.getUint32(valOffset, le);
+              latDms = [
+                readRational(view, ptr, le),
+                readRational(view, ptr + 8, le),
+                readRational(view, ptr + 16, le)
+              ];
+            }
+            if (tag === 0x0004 && numValues >= 3) {
+              const ptr = tiffStart + view.getUint32(valOffset, le);
+              lngDms = [
+                readRational(view, ptr, le),
+                readRational(view, ptr + 8, le),
+                readRational(view, ptr + 16, le)
+              ];
+            }
+          });
+          if (latDms && lngDms && latDms.every((n) => typeof n === "number") && lngDms.every((n) => typeof n === "number")) {
+            let lat = latDms[0] + latDms[1] / 60 + latDms[2] / 3600;
+            let lng = lngDms[0] + lngDms[1] / 60 + lngDms[2] / 3600;
+            if (latRef === "S") lat = -lat;
+            if (lngRef === "W") lng = -lng;
+            if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+              latitude = lat;
+              longitude = lng;
+            }
+          }
+        }
+
+        return { dateObj, latitude, longitude };
+      }
+
+      offset += segLen;
+    }
+  } catch {
+    // Non-JPEG or stripped EXIF
+  }
+  return null;
+}
+
+async function fetchBrowserGeolocation({ promptIfNeeded = false } = {}) {
+  if (!navigator.geolocation) return null;
+  if (!promptIfNeeded) {
+    try {
+      if (!navigator.permissions?.query) return null;
+      const perm = await navigator.permissions.query({ name: "geolocation" });
+      if (perm.state !== "granted") return null;
+    } catch {
+      return null;
+    }
+  }
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords?.latitude;
+        const lng = pos.coords?.longitude;
+        if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+          resolve({
+            latitude: lat,
+            longitude: lng,
+            locationLabel: `${lat.toFixed(4)}, ${lng.toFixed(4)}`
+          });
+        } else {
+          resolve(null);
+        }
+      },
+      () => resolve(null),
+      { enableHighAccuracy: false, timeout: 6000, maximumAge: 600000 }
+    );
+  });
+}
+
+async function extractReceiptMetadataWeb(file, { promptGeo = false } = {}) {
+  const exif = file ? await parseJpegExifMetadata(file) : null;
+  const dateFromExif = Boolean(exif?.dateObj);
+  const effectiveDate = exif?.dateObj || (file?.lastModified ? new Date(file.lastModified) : new Date());
+  const dateLabel = formatReceiptDate(effectiveDate);
+  const timeLabel = formatReceiptTime(effectiveDate);
+
+  let latitude = exif?.latitude ?? null;
+  let longitude = exif?.longitude ?? null;
+  let locationLabel =
+    latitude !== null && longitude !== null ? `${latitude.toFixed(4)}, ${longitude.toFixed(4)}` : null;
+
+  if (latitude === null) {
+    const geo = await fetchBrowserGeolocation({ promptIfNeeded: promptGeo });
+    if (geo) {
+      latitude = geo.latitude;
+      longitude = geo.longitude;
+      locationLabel = geo.locationLabel;
+    }
+  }
+
+  return {
+    dateLabel,
+    timeLabel,
+    locationLabel,
+    latitude,
+    longitude,
+    dateFromExif
+  };
+}
+
+function getReceiptAiModel() {
+  if (receiptAiModel) return receiptAiModel;
+  if (!firebaseApp) {
+    throw new Error("Firebase is not initialized yet.");
+  }
+  const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
+  const receiptSchema = Schema.object({
+    properties: {
+      merchant: Schema.string({ description: "Store or merchant name" }),
+      title: Schema.string({ description: "Short 2-4 word expense title" }),
+      totalAmount: Schema.number({ description: "Final grand total paid" }),
+      category: Schema.enumString({
+        enum: ["HOUSE_RENT", "ELECTRICITY", "INTERNET", "FOOD_GROCERIES", "OTHER"],
+        description: "Expense category"
+      }),
+      purchaseDate: Schema.string({
+        description: "Printed receipt date formatted like Nov 28, 2026",
+        nullable: true
+      }),
+      purchaseTime: Schema.string({
+        description: "Printed receipt time formatted like 2:45 PM",
+        nullable: true
+      }),
+      storeLocation: Schema.string({
+        description: "Printed city, neighborhood, or short store address",
+        nullable: true
+      }),
+      items: Schema.array({
+        items: Schema.object({
+          properties: {
+            name: Schema.string({ description: "Short item name" }),
+            price: Schema.number({ description: "Item price" })
+          }
+        }),
+        description: "Up to 15 main line items on receipt"
+      })
+    },
+    optionalProperties: ["purchaseDate", "purchaseTime", "storeLocation", "items"]
+  });
+
+  receiptAiModel = getGenerativeModel(ai, {
+    model: "gemini-3.5-flash-lite",
+    generationConfig: {
+      temperature: 0.0,
+      maxOutputTokens: 384,
+      responseMimeType: "application/json",
+      responseSchema: receiptSchema
+    }
+  });
+  return receiptAiModel;
+}
+
+async function analyzeReceiptWithGeminiWeb(base64Jpeg) {
+  const model = getReceiptAiModel();
+  const prompt =
+    "Fast receipt OCR. Return merchant, short title, grand totalAmount, " +
+    "category (HOUSE_RENT, ELECTRICITY, INTERNET, FOOD_GROCERIES, OTHER), " +
+    "optional purchaseDate, purchaseTime, storeLocation, and up to 8 main items.";
+
+  let timeoutId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = setTimeout(
+      () => reject(new Error("Receipt OCR timed out. Tap Re-scan OCR or enter the total manually.")),
+      30000
+    );
+  });
+
+  try {
+    const result = await Promise.race([
+      model.generateContent([
+        prompt,
+        { inlineData: { data: base64Jpeg, mimeType: "image/jpeg" } }
+      ]),
+      timeoutPromise
+    ]);
+    const rawText = String(result?.response?.text?.() || "").trim();
+    if (!rawText) {
+      throw new Error("OCR returned an empty response for this receipt.");
+    }
+    const cleanJson = rawText.startsWith("```")
+      ? rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()
+      : rawText;
+    const parsed = JSON.parse(cleanJson);
+    const merchant = String(parsed.merchant || "").trim().slice(0, 100);
+    const title = String(parsed.title || "").trim().slice(0, 100) || merchant || "Shared Purchase";
+    const totalNum = typeof parsed.totalAmount === "number"
+      ? parsed.totalAmount
+      : Number(String(parsed.totalAmount || "").replace(/[^0-9.-]/g, ""));
+    const totalCents = Number.isFinite(totalNum) && totalNum > 0 ? Math.round(totalNum * 100) : 0;
+    const validCat = CATEGORIES.some((c) => c.id === parsed.category) ? parsed.category : "FOOD_GROCERIES";
+    const cleanOpt = (v, max) => {
+      const s = String(v || "").trim();
+      return s && s.toLowerCase() !== "null" ? s.slice(0, max) : null;
+    };
+    const purchaseDate = cleanOpt(parsed.purchaseDate, 80);
+    const purchaseTime = cleanOpt(parsed.purchaseTime, 40);
+    const storeLocation = cleanOpt(parsed.storeLocation, 140);
+    const lineItems = Array.isArray(parsed.items)
+      ? parsed.items
+          .slice(0, 10)
+          .map((item) => {
+            const name = String(item?.name || "").trim().slice(0, 80);
+            const priceNum = typeof item?.price === "number"
+              ? item.price
+              : Number(String(item?.price || "").replace(/[^0-9.-]/g, ""));
+            const amountCents = Number.isFinite(priceNum) && priceNum >= 0 ? Math.round(priceNum * 100) : 0;
+            return name ? { name, amountCents } : null;
+          })
+          .filter(Boolean)
+      : [];
+
+    return {
+      title,
+      merchant,
+      totalCents,
+      category: validCat,
+      purchaseDate,
+      purchaseTime,
+      storeLocation,
+      lineItems
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function buildOptionalReceiptMetadataPayload(metadata) {
+  if (!metadata) return {};
+  const extra = {};
+  if (metadata.dateLabel && String(metadata.dateLabel).trim()) {
+    extra.receiptDateLabel = String(metadata.dateLabel).trim().slice(0, 80);
+  }
+  if (metadata.timeLabel && String(metadata.timeLabel).trim()) {
+    extra.receiptTimeLabel = String(metadata.timeLabel).trim().slice(0, 40);
+  }
+  if (metadata.locationLabel && String(metadata.locationLabel).trim()) {
+    extra.receiptLocationLabel = String(metadata.locationLabel).trim().slice(0, 160);
+  }
+  if (typeof metadata.latitude === "number" && Number.isFinite(metadata.latitude) && Math.abs(metadata.latitude) <= 90) {
+    extra.receiptLatitude = metadata.latitude;
+  }
+  if (typeof metadata.longitude === "number" && Number.isFinite(metadata.longitude) && Math.abs(metadata.longitude) <= 180) {
+    extra.receiptLongitude = metadata.longitude;
+  }
+  return extra;
+}
+
+async function saveExpenseWeb({
+  title,
+  merchant,
+  category,
+  totalCents,
+  paidByMemberId,
+  note,
+  splitRentAndElectricity,
+  receiptBase64,
+  lineItems,
+  metadata
+}) {
   const hh = state.household;
   if (!hh) throw new Error("No household loaded.");
   const actorId = activeActorId();
   const ids = Object.keys(hh.members || {});
   const monthKey = state.selectedMonthKey;
+  const hasReceipt = Boolean(receiptBase64 && receiptBase64.length > 0);
+  const safeMerchant = String(merchant || "").trim().slice(0, 120);
+  const metaPayload = hasReceipt ? buildOptionalReceiptMetadataPayload(metadata) : {};
 
   if (splitRentAndElectricity && category === "HOUSE_RENT" && hh.rentIncludesElectricity !== false) {
     const fixedRent = effectiveFixedRentCents(hh, state.recurringBills);
@@ -559,11 +1064,13 @@ async function saveExpenseWeb({ title, category, totalCents, paidByMemberId, not
     const rentAlreadyExists = state.expenses.some(
       (e) => e.monthKey === monthKey && e.category === "HOUSE_RENT"
     );
+    let receiptTargetRef = null;
     if (!rentAlreadyExists) {
       const rentRef = doc(collection(db, "households", hh.id, "expenses"));
+      receiptTargetRef = rentRef;
       batch.set(rentRef, {
         title: "House Rent",
-        merchant: "",
+        merchant: safeMerchant,
         category: "HOUSE_RENT",
         monthKey,
         totalCents: fixedRent,
@@ -571,7 +1078,8 @@ async function saveExpenseWeb({ title, category, totalCents, paidByMemberId, not
         splitType: "EQUAL",
         splits: computeEqualSplits(fixedRent, ids),
         note: "Fixed monthly house rent (auto-split)",
-        hasReceipt: false,
+        hasReceipt,
+        ...(hasReceipt ? metaPayload : {}),
         accessCode: hh.inviteCode,
         memberUids: hh.memberUids,
         createdByUid: actorId,
@@ -580,9 +1088,11 @@ async function saveExpenseWeb({ title, category, totalCents, paidByMemberId, not
       });
     }
     const elecRef = doc(collection(db, "households", hh.id, "expenses"));
+    const attachReceiptToElec = hasReceipt && rentAlreadyExists;
+    if (attachReceiptToElec) receiptTargetRef = elecRef;
     batch.set(elecRef, {
       title: "Room Electricity",
-      merchant: "",
+      merchant: safeMerchant,
       category: "ELECTRICITY",
       monthKey,
       totalCents: elecCents,
@@ -590,28 +1100,42 @@ async function saveExpenseWeb({ title, category, totalCents, paidByMemberId, not
       splitType: "EQUAL",
       splits: computeEqualSplits(elecCents, ids),
       note: note?.trim().slice(0, 300) || `Auto-split from ${formatMoney(totalCents, hh.currencySymbol)} total bill`,
-      hasReceipt: false,
+      hasReceipt: attachReceiptToElec,
+      ...(attachReceiptToElec ? metaPayload : {}),
       accessCode: hh.inviteCode,
       memberUids: hh.memberUids,
       createdByUid: actorId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+    if (hasReceipt && receiptTargetRef) {
+      batch.set(doc(db, "households", hh.id, "receipts", receiptTargetRef.id), {
+        expenseId: receiptTargetRef.id,
+        imageBase64: receiptBase64.slice(0, 540000),
+        mimeType: "image/jpeg",
+        accessCode: hh.inviteCode,
+        memberUids: hh.memberUids,
+        uploadedByUid: actorId,
+        createdAt: serverTimestamp()
+      });
+    }
     await batch.commit();
     showToast(`Split: Rent ${formatMoney(fixedRent, hh.currencySymbol)} + Electricity ${formatMoney(elecCents, hh.currencySymbol)}`);
     return;
   }
 
+  const expRef = doc(collection(db, "households", hh.id, "expenses"));
   const payload = {
-    title: title.trim().slice(0, 120) || "Expense",
-    merchant: "",
+    title: title.trim().slice(0, 120) || safeMerchant || "Expense",
+    merchant: safeMerchant,
     category,
     monthKey,
     totalCents,
     paidByMemberId,
     splitType: "EQUAL",
     splits: computeEqualSplits(totalCents, ids),
-    hasReceipt: false,
+    hasReceipt,
+    ...metaPayload,
     accessCode: hh.inviteCode,
     memberUids: hh.memberUids,
     createdByUid: actorId,
@@ -619,9 +1143,54 @@ async function saveExpenseWeb({ title, category, totalCents, paidByMemberId, not
     updatedAt: serverTimestamp()
   };
   if (note && note.trim()) payload.note = note.trim().slice(0, 300);
+  if (Array.isArray(lineItems) && lineItems.length > 0) {
+    payload.lineItems = lineItems.slice(0, 50).map((item) => ({
+      name: String(item.name || "").trim().slice(0, 80),
+      amountCents: Math.max(0, Math.round(Number(item.amountCents || 0)))
+    }));
+  }
 
-  await addDoc(collection(db, "households", hh.id, "expenses"), payload);
-  showToast("Expense saved & synced!");
+  const batch = writeBatch(db);
+  batch.set(expRef, payload);
+  if (hasReceipt) {
+    batch.set(doc(db, "households", hh.id, "receipts", expRef.id), {
+      expenseId: expRef.id,
+      imageBase64: receiptBase64.slice(0, 540000),
+      mimeType: "image/jpeg",
+      accessCode: hh.inviteCode,
+      memberUids: hh.memberUids,
+      uploadedByUid: actorId,
+      createdAt: serverTimestamp()
+    });
+  }
+  await batch.commit();
+  showToast(hasReceipt ? "Expense & scanned receipt saved!" : "Expense saved & synced!");
+}
+
+async function openReceiptViewerWeb(expense) {
+  const hh = state.household;
+  if (!hh) return;
+  state.receiptModal = { title: expense.title, loading: true, base64: null, mimeType: "image/jpeg", error: null };
+  state.modal = "receipt";
+  render();
+  try {
+    const snap = await getDoc(doc(db, "households", hh.id, "receipts", expense.id));
+    if (!snap.exists()) {
+      state.receiptModal = { title: expense.title, loading: false, base64: null, mimeType: "image/jpeg", error: "Receipt photo was not found." };
+    } else {
+      const data = snap.data();
+      const rawB64 = String(data.imageBase64 || "").replace(/\s+/g, "");
+      const safeMime = ["image/jpeg", "image/png", "image/webp"].includes(data.mimeType) ? data.mimeType : "image/jpeg";
+      if (!rawB64 || !/^[A-Za-z0-9+/=]+$/.test(rawB64)) {
+        state.receiptModal = { title: expense.title, loading: false, base64: null, mimeType: safeMime, error: "Invalid receipt image format." };
+      } else {
+        state.receiptModal = { title: expense.title, loading: false, base64: rawB64, mimeType: safeMime, error: null };
+      }
+    }
+  } catch (err) {
+    state.receiptModal = { title: expense.title, loading: false, base64: null, mimeType: "image/jpeg", error: err.message || "Could not load receipt photo." };
+  }
+  render();
 }
 
 async function recordSettlementWeb(transfer, amountCents, note) {
@@ -642,13 +1211,97 @@ async function recordSettlementWeb(transfer, amountCents, note) {
   showToast("Zelle payment recorded!");
 }
 
-async function deleteExpenseWeb(expenseId) {
+async function deleteExpenseWeb(expense) {
   if (!state.household) return;
-  await deleteDoc(doc(db, "households", state.household.id, "expenses", expenseId));
+  const batch = writeBatch(db);
+  batch.delete(doc(db, "households", state.household.id, "expenses", expense.id));
+  if (expense.hasReceipt) {
+    batch.delete(doc(db, "households", state.household.id, "receipts", expense.id));
+  }
+  await batch.commit();
   showToast("Expense removed");
 }
 
+async function kickRoommateWeb(member) {
+  const hh = state.household;
+  if (!hh || !isHouseOwnerSession()) return;
+  if (member.memberId === hh.createdByUid) {
+    showToast("The homeowner cannot be kicked.");
+    return;
+  }
+  const updates = {
+    [`members.${member.memberId}`]: deleteField(),
+    updatedAt: serverTimestamp()
+  };
+  if (member.linkedUid && member.linkedUid !== hh.createdByUid) {
+    updates.memberUids = arrayRemove(member.linkedUid);
+  }
+  await updateDoc(doc(db, "households", hh.id), updates);
+  showToast(`Removed ${member.name} permanently from ${hh.name}.`);
+}
+
+async function leaveOrDeleteHousePermanentlyWeb() {
+  const hh = state.household;
+  if (!hh) return;
+  const hhRef = doc(db, "households", hh.id);
+
+  if (!state.firebaseUser && state.roommateSession) {
+    const myMemberId = state.roommateSession.memberId;
+    if (hh.members?.[myMemberId] && myMemberId !== hh.createdByUid) {
+      await updateDoc(hhRef, {
+        [`members.${myMemberId}`]: deleteField(),
+        updatedAt: serverTimestamp()
+      });
+    }
+    clearSubscriptions();
+    saveRoommateSession(null);
+    state.household = null;
+    state.expenses = [];
+    state.settlements = [];
+    state.recurringBills = [];
+    state.authView = "main";
+    showToast(`You permanently left ${hh.name}.`);
+    render();
+    return;
+  }
+
+  if (state.firebaseUser) {
+    const uid = state.firebaseUser.uid;
+    const userRef = doc(db, "users", uid);
+    const batch = writeBatch(db);
+    if (uid === hh.createdByUid) {
+      if (hh.inviteCode) {
+        batch.delete(doc(db, "inviteCodes", hh.inviteCode));
+      }
+      batch.delete(hhRef);
+      batch.update(userRef, { householdId: null, updatedAt: serverTimestamp() });
+      await batch.commit();
+      state.household = null;
+      state.expenses = [];
+      state.settlements = [];
+      state.recurringBills = [];
+      showToast(`Deleted "${hh.name}" permanently.`);
+      render();
+    } else {
+      batch.update(hhRef, {
+        memberUids: arrayRemove(uid),
+        [`members.${uid}`]: deleteField(),
+        updatedAt: serverTimestamp()
+      });
+      batch.update(userRef, { householdId: null, updatedAt: serverTimestamp() });
+      await batch.commit();
+      state.household = null;
+      state.expenses = [];
+      state.settlements = [];
+      state.recurringBills = [];
+      showToast(`You permanently left "${hh.name}".`);
+      render();
+    }
+  }
+}
+
 async function exitSession() {
+  stopActiveCamera();
   clearSubscriptions();
   if (state.firebaseUser) {
     await signOut(auth);
@@ -996,8 +1649,22 @@ function renderAddExpenseModal() {
 
   let selectedCategory = "FOOD_GROCERIES";
   let combinedMode = false;
+  let receiptBase64 = null;
+  let ocrBase64 = null;
+  let scannedLineItems = [];
+  let receiptMetadata = null;
+  let aiParsedMeta = { date: null, time: null, location: null };
+  let scanSeq = 0;
+
+  const closeAddModal = () => {
+    scanSeq += 1;
+    stopActiveCamera();
+    state.modal = null;
+    render();
+  };
 
   const titleInput = el("input", { class: "input", placeholder: "e.g., Walmart Groceries" });
+  const merchantInput = el("input", { class: "input", placeholder: "e.g., Walmart, Costco, ConEd" });
   const amountInput = el("input", { class: "input mono", placeholder: "e.g., 42.50 or 6+6.5" });
   const noteInput = el("input", { class: "input", placeholder: "Optional note" });
   const payerSelect = el("select", { class: "select" }, members.map((m) =>
@@ -1014,6 +1681,304 @@ function renderAddExpenseModal() {
   const catSelect = el("select", { class: "select" }, CATEGORIES.map((c) =>
     el("option", { value: c.id, text: c.label, selected: c.id === selectedCategory })
   ));
+
+  const cameraFileInput = el("input", {
+    type: "file",
+    accept: "image/*",
+    capture: "environment",
+    class: "hidden"
+  });
+  const galleryFileInput = el("input", {
+    type: "file",
+    accept: "image/*",
+    class: "hidden"
+  });
+
+  const receiptStatusText = el("div", {
+    class: "muted",
+    text: "Take a photo or upload a receipt — fast OCR auto-fills total, merchant, date, time & location."
+  });
+  const aiStatusContainer = el("div", { class: "hidden" });
+  const metadataContainer = el("div", { class: "meta-strip hidden" });
+  const lineItemsContainer = el("div", { class: "item-chip-list hidden" });
+
+  const receiptImgEl = el("img", { class: "receipt-preview-img", alt: "Receipt photo preview" });
+  const receiptPreviewWrap = el("div", { class: "receipt-preview-wrap hidden" }, [
+    receiptImgEl,
+    el("div", { class: "row-between", style: "padding:8px 10px" }, [
+      el("span", { class: "label-xs", text: "RECEIPT READY" }),
+      el("div", { class: "row" }, [
+        el("button", {
+          class: "btn btn-tonal btn-sm",
+          text: "Re-scan OCR",
+          onClick: () => {
+            if (ocrBase64 || receiptBase64) runAiScanOnReceipt(ocrBase64 || receiptBase64, scanSeq);
+          }
+        }),
+        el("button", {
+          class: "btn btn-ghost btn-sm",
+          text: "Remove",
+          onClick: () => {
+            scanSeq += 1;
+            receiptBase64 = null;
+            ocrBase64 = null;
+            scannedLineItems = [];
+            receiptMetadata = null;
+            aiParsedMeta = { date: null, time: null, location: null };
+            receiptImgEl.removeAttribute("src");
+            receiptPreviewWrap.classList.add("hidden");
+            aiStatusContainer.classList.add("hidden");
+            aiStatusContainer.replaceChildren();
+            metadataContainer.classList.add("hidden");
+            metadataContainer.replaceChildren();
+            lineItemsContainer.classList.add("hidden");
+            lineItemsContainer.replaceChildren();
+            receiptStatusText.textContent = "Take a photo or upload a receipt — fast OCR auto-fills total, merchant, date, time & location.";
+          }
+        })
+      ])
+    ])
+  ]);
+
+  function renderMetadataStrip() {
+    metadataContainer.replaceChildren();
+    if (!receiptMetadata) {
+      metadataContainer.classList.add("hidden");
+      return;
+    }
+    const dtText = [receiptMetadata.dateLabel, receiptMetadata.timeLabel].filter(Boolean).join(" · ") || "Captured just now";
+    const locText = receiptMetadata.locationLabel || "Location tag unavailable";
+    metadataContainer.appendChild(
+      el("div", { class: "meta-line" }, [
+        el("span", { text: `Date & Time: ${dtText}` })
+      ])
+    );
+    const locRowChildren = [
+      el("span", { class: "muted", text: `Location: ${locText}` })
+    ];
+    if (receiptMetadata.latitude === null && navigator.geolocation) {
+      locRowChildren.push(
+        el("button", {
+          class: "btn btn-ghost btn-sm",
+          text: "Tag Location",
+          onClick: async () => {
+            const geo = await fetchBrowserGeolocation({ promptIfNeeded: true });
+            if (geo && receiptMetadata) {
+              receiptMetadata = {
+                ...receiptMetadata,
+                latitude: geo.latitude,
+                longitude: geo.longitude,
+                locationLabel: receiptMetadata.locationLabel || geo.locationLabel
+              };
+              renderMetadataStrip();
+              showToast("Location tagged from browser GPS.");
+            } else {
+              showToast("Could not access browser location.");
+            }
+          }
+        })
+      );
+    }
+    metadataContainer.appendChild(el("div", { class: "meta-line" }, locRowChildren));
+    metadataContainer.classList.remove("hidden");
+  }
+
+  function renderLineItemsStrip() {
+    lineItemsContainer.replaceChildren();
+    if (!scannedLineItems.length) {
+      lineItemsContainer.classList.add("hidden");
+      return;
+    }
+    for (const item of scannedLineItems.slice(0, 8)) {
+      lineItemsContainer.appendChild(
+        el("span", {
+          class: "item-chip mono",
+          text: `${item.name} · ${formatMoney(item.amountCents, sym)}`
+        })
+      );
+    }
+    if (scannedLineItems.length > 8) {
+      lineItemsContainer.appendChild(
+        el("span", { class: "item-chip", text: `+${scannedLineItems.length - 8} more` })
+      );
+    }
+    lineItemsContainer.classList.remove("hidden");
+  }
+
+  function renderAiStatus(kind, message) {
+    aiStatusContainer.replaceChildren();
+    if (kind === "idle") {
+      aiStatusContainer.classList.add("hidden");
+      return;
+    }
+    aiStatusContainer.classList.remove("hidden");
+    if (kind === "scanning") {
+      aiStatusContainer.appendChild(
+        el("div", { class: "banner banner-scanning" }, [
+          el("span", { class: "spinner-sm" }),
+          el("span", { text: message || "Running fast OCR & extracting metadata..." })
+        ])
+      );
+    } else if (kind === "success") {
+      aiStatusContainer.appendChild(
+        el("div", { class: "banner banner-success", text: message })
+      );
+    } else if (kind === "error") {
+      aiStatusContainer.appendChild(
+        el("div", { class: "banner banner-error col", style: "gap:8px" }, [
+          el("span", { text: message }),
+          el("button", {
+            class: "btn btn-outline btn-sm",
+            style: "align-self:flex-start",
+            text: "Retry OCR",
+            onClick: () => {
+              if (ocrBase64 || receiptBase64) runAiScanOnReceipt(ocrBase64 || receiptBase64, scanSeq);
+            }
+          })
+        ])
+      );
+    }
+  }
+
+  async function runAiScanOnReceipt(b64, seq) {
+    renderAiStatus("scanning", "Running fast OCR & extracting metadata...");
+    try {
+      const parsed = await analyzeReceiptWithGeminiWeb(b64);
+      if (seq !== scanSeq) return;
+      aiParsedMeta = {
+        date: parsed.purchaseDate,
+        time: parsed.purchaseTime,
+        location: parsed.storeLocation
+      };
+
+      if (parsed.category) {
+        catSelect.value = parsed.category;
+        if (parsed.category === "HOUSE_RENT" && canCombined) combinedCheckbox.checked = true;
+      }
+      if (parsed.title) titleInput.value = parsed.title;
+      if (parsed.merchant) merchantInput.value = parsed.merchant;
+      if (parsed.totalCents > 0) {
+        amountInput.value = (parsed.totalCents / 100).toFixed(2);
+      }
+      updateCombinedUI();
+
+      scannedLineItems = parsed.lineItems || [];
+      renderLineItemsStrip();
+
+      const prev = receiptMetadata;
+      receiptMetadata = {
+        dateLabel: prev?.dateFromExif ? prev.dateLabel : (parsed.purchaseDate || prev?.dateLabel || formatReceiptDate(new Date())),
+        timeLabel: prev?.dateFromExif ? prev.timeLabel : (parsed.purchaseTime || prev?.timeLabel || formatReceiptTime(new Date())),
+        locationLabel: prev?.locationLabel || parsed.storeLocation || null,
+        latitude: prev?.latitude ?? null,
+        longitude: prev?.longitude ?? null,
+        dateFromExif: Boolean(prev?.dateFromExif)
+      };
+      renderMetadataStrip();
+
+      const itemSuffix = scannedLineItems.length > 0 ? ` (${scannedLineItems.length} items)` : "";
+      renderAiStatus("success", `OCR auto-filled receipt details${itemSuffix}. Review or edit below.`);
+    } catch (err) {
+      if (seq !== scanSeq) return;
+      renderAiStatus("error", err?.message || "OCR could not read this receipt. You can retry or enter details manually.");
+    }
+  }
+
+  function attachAndScanReceipt({ archiveB64, ocrB64 }, sourceFile = null) {
+    scanSeq += 1;
+    const seq = scanSeq;
+    receiptBase64 = archiveB64;
+    ocrBase64 = ocrB64 || archiveB64;
+    scannedLineItems = [];
+    aiParsedMeta = { date: null, time: null, location: null };
+    receiptImgEl.src = `data:image/jpeg;base64,${archiveB64}`;
+    receiptPreviewWrap.classList.remove("hidden");
+    const kb = Math.max(1, Math.round((archiveB64.length * 3) / 4 / 1024));
+    receiptStatusText.textContent = `Photo attached (${kb} KB).`;
+
+    extractReceiptMetadataWeb(sourceFile, { promptGeo: false }).then((meta) => {
+      if (seq !== scanSeq) return;
+      receiptMetadata = {
+        dateLabel: meta.dateFromExif ? meta.dateLabel : (aiParsedMeta.date || meta.dateLabel),
+        timeLabel: meta.dateFromExif ? meta.timeLabel : (aiParsedMeta.time || meta.timeLabel),
+        locationLabel: meta.locationLabel || aiParsedMeta.location || receiptMetadata?.locationLabel || null,
+        latitude: meta.latitude,
+        longitude: meta.longitude,
+        dateFromExif: meta.dateFromExif
+      };
+      renderMetadataStrip();
+    });
+
+    runAiScanOnReceipt(ocrBase64, seq);
+  }
+
+  const liveVideoEl = el("video", { class: "camera-video", autoplay: "", playsinline: "", muted: "" });
+  const liveCameraWrap = el("div", { class: "col hidden" }, [
+    el("div", { class: "camera-box" }, [liveVideoEl]),
+    el("div", { class: "row" }, [
+      el("button", {
+        class: "btn btn-primary",
+        style: "flex:1",
+        text: "Capture & Run OCR",
+        onClick: () => {
+          try {
+            const imgs = captureVideoFrameToJpegBase64(liveVideoEl);
+            stopActiveCamera();
+            liveCameraWrap.classList.add("hidden");
+            attachAndScanReceipt(imgs, null);
+          } catch (err) {
+            showToast(err.message || "Could not capture photo.");
+          }
+        }
+      }),
+      el("button", {
+        class: "btn btn-outline",
+        text: "Cancel",
+        onClick: () => {
+          stopActiveCamera();
+          liveCameraWrap.classList.add("hidden");
+        }
+      })
+    ])
+  ]);
+
+  async function handleFileInputChange(inputEl) {
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file) return;
+    receiptStatusText.textContent = "Optimizing photo...";
+    try {
+      const imgs = await compressImageFileToJpegBase64(file);
+      attachAndScanReceipt(imgs, file);
+    } catch (err) {
+      receiptStatusText.textContent = "Could not process photo. Try another image.";
+      showToast(err.message || "Could not process photo.");
+    }
+  }
+
+  cameraFileInput.addEventListener("change", () => handleFileInputChange(cameraFileInput));
+  galleryFileInput.addEventListener("change", () => handleFileInputChange(galleryFileInput));
+
+  async function openCameraCapture() {
+    // Use native camera on mobile phones for sharper autofocus & EXIF metadata on receipts
+    const isMobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    if (isMobileDevice || !navigator.mediaDevices?.getUserMedia) {
+      cameraFileInput.click();
+      return;
+    }
+    try {
+      stopActiveCamera();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false
+      });
+      activeCameraStream = stream;
+      liveVideoEl.srcObject = stream;
+      liveCameraWrap.classList.remove("hidden");
+    } catch {
+      cameraFileInput.click();
+    }
+  }
 
   function updateCombinedUI() {
     selectedCategory = catSelect.value;
@@ -1041,44 +2006,141 @@ function renderAddExpenseModal() {
   combinedCheckbox.addEventListener("change", updateCombinedUI);
   amountInput.addEventListener("input", updateCombinedUI);
 
-  return el("div", { class: "modal-backdrop", onClick: (e) => { if (e.target.classList.contains("modal-backdrop")) { state.modal = null; render(); } } }, [
+  const saveBtn = el("button", {
+    class: "btn btn-primary btn-full",
+    text: "Save Expense",
+    onClick: async () => {
+      const cents = parseAmountToCents(amountInput.value);
+      if (!cents) {
+        showToast("Enter a valid positive amount.");
+        return;
+      }
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving...";
+      try {
+        await saveExpenseWeb({
+          title: titleInput.value || merchantInput.value || CATEGORIES.find((c) => c.id === catSelect.value)?.label || "Expense",
+          merchant: merchantInput.value,
+          category: catSelect.value,
+          totalCents: cents,
+          paidByMemberId: payerSelect.value,
+          note: noteInput.value,
+          splitRentAndElectricity: combinedMode,
+          receiptBase64,
+          lineItems: scannedLineItems,
+          metadata: receiptMetadata
+        });
+        closeAddModal();
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save Expense";
+        showToast(err.message || "Could not save expense.");
+      }
+    }
+  });
+
+  return el("div", { class: "modal-backdrop", onClick: (e) => { if (e.target.classList.contains("modal-backdrop")) closeAddModal(); } }, [
     el("div", { class: "modal-card" }, [
       el("div", { class: "row-between" }, [
         el("h2", { class: "title-md", text: "Add Expense" }),
-        el("button", { class: "btn btn-ghost", text: "Close", onClick: () => { state.modal = null; render(); } })
+        el("button", { class: "btn btn-ghost", text: "Close", onClick: closeAddModal })
+      ]),
+      el("div", { class: "scanner-card" }, [
+        el("div", { class: "row-between" }, [
+          el("span", { class: "label-xs", text: "RECEIPT PHOTO & FAST OCR" }),
+          el("span", { class: "muted", text: "Auto-fills form" })
+        ]),
+        el("div", { class: "row" }, [
+          el("button", {
+            class: "btn btn-primary",
+            style: "flex:1",
+            text: "Camera",
+            onClick: openCameraCapture
+          }),
+          el("button", {
+            class: "btn btn-outline",
+            style: "flex:1",
+            text: "Gallery",
+            onClick: () => galleryFileInput.click()
+          })
+        ]),
+        cameraFileInput,
+        galleryFileInput,
+        receiptStatusText,
+        liveCameraWrap,
+        receiptPreviewWrap,
+        aiStatusContainer,
+        metadataContainer,
+        lineItemsContainer
       ]),
       el("div", { class: "field" }, [el("label", { text: "Category" }), catSelect]),
       combinedWrap,
       previewBox,
       el("div", { class: "field" }, [el("label", { text: "Title" }), titleInput]),
+      el("div", { class: "field" }, [el("label", { text: "Merchant / Store (optional)" }), merchantInput]),
       el("div", { class: "field" }, [el("label", { text: `Amount (${sym})` }), amountInput]),
       el("div", { class: "field" }, [el("label", { text: "Paid By" }), payerSelect]),
       el("div", { class: "field" }, [el("label", { text: "Note (optional)" }), noteInput]),
-      el("button", {
-        class: "btn btn-primary btn-full",
-        text: "Save Expense",
-        onClick: async () => {
-          const cents = parseAmountToCents(amountInput.value);
-          if (!cents) {
-            showToast("Enter a valid positive amount.");
-            return;
+      saveBtn
+    ])
+  ]);
+}
+
+function renderReceiptModal() {
+  const rm = state.receiptModal;
+  if (!rm) return null;
+  const close = () => {
+    state.modal = null;
+    state.receiptModal = null;
+    render();
+  };
+  return el("div", { class: "modal-backdrop", onClick: (e) => { if (e.target.classList.contains("modal-backdrop")) close(); } }, [
+    el("div", { class: "modal-card" }, [
+      el("div", { class: "row-between" }, [
+        el("h2", { class: "title-md", text: rm.title || "Receipt Photo" }),
+        el("button", { class: "btn btn-ghost", text: "Close", onClick: close })
+      ]),
+      rm.loading
+        ? el("p", { class: "muted", text: "Loading receipt photo..." })
+        : rm.error
+          ? el("div", { class: "banner banner-error", text: rm.error })
+          : el("img", {
+              class: "receipt-full-img",
+              src: `data:${rm.mimeType};base64,${rm.base64}`,
+              alt: `Receipt for ${rm.title}`
+            })
+    ])
+  ]);
+}
+
+function renderConfirmModal() {
+  const dlg = state.confirmDialog;
+  if (!dlg) return null;
+  const close = () => {
+    state.modal = null;
+    state.confirmDialog = null;
+    render();
+  };
+  return el("div", { class: "modal-backdrop", onClick: (e) => { if (e.target.classList.contains("modal-backdrop")) close(); } }, [
+    el("div", { class: "modal-card" }, [
+      el("h2", { class: "title-md", text: dlg.title }),
+      el("p", { class: "muted", text: dlg.body }),
+      el("div", { class: "row", style: "justify-content:flex-end" }, [
+        el("button", { class: "btn btn-outline", text: "Cancel", onClick: close }),
+        el("button", {
+          class: "btn btn-danger",
+          text: dlg.confirmLabel || "Confirm",
+          onClick: async () => {
+            const fn = dlg.onConfirm;
+            close();
+            try {
+              await fn();
+            } catch (err) {
+              showToast(err.message || "Action failed.");
+            }
           }
-          try {
-            await saveExpenseWeb({
-              title: titleInput.value || CATEGORIES.find((c) => c.id === catSelect.value)?.label || "Expense",
-              category: catSelect.value,
-              totalCents: cents,
-              paidByMemberId: payerSelect.value,
-              note: noteInput.value,
-              splitRentAndElectricity: combinedMode
-            });
-            state.modal = null;
-            render();
-          } catch (err) {
-            showToast(err.message || "Could not save expense.");
-          }
-        }
-      })
+        })
+      ])
     ])
   ]);
 }
@@ -1147,7 +2209,10 @@ function renderDashboard() {
         el("button", {
           class: "btn btn-primary",
           text: "+ Expense",
-          onClick: () => { state.modal = "add_expense"; render(); }
+          onClick: () => {
+            state.modal = "add_expense";
+            render();
+          }
         })
       ])
     ])
@@ -1286,29 +2351,48 @@ function renderDashboard() {
       el("div", { class: "card col" }, [
         el("div", { class: "row-between" }, [
           el("h2", { class: "title-md", text: `${summary.monthLabel} Expenses (${summary.monthExpenses.length})` }),
-          el("button", { class: "btn btn-tonal", text: "+ Add", onClick: () => { state.modal = "add_expense"; render(); } })
+          el("button", {
+            class: "btn btn-tonal btn-sm",
+            text: "+ Add",
+            onClick: () => { state.modal = "add_expense"; render(); }
+          })
         ]),
         summary.monthExpenses.length === 0
           ? el("p", { class: "muted", text: "No expenses logged for this month yet." })
-          : el("div", {}, summary.monthExpenses.map((exp) =>
-              el("div", { class: "expense-row" }, [
+          : el("div", {}, summary.monthExpenses.map((exp) => {
+              const metaBits = [
+                exp.receiptDateLabel,
+                exp.receiptTimeLabel,
+                exp.receiptLocationLabel
+              ].filter(Boolean);
+              return el("div", { class: "expense-row" }, [
                 el("div", {}, [
                   el("div", { class: "title-sm", text: exp.title }),
                   el("div", {
                     class: "muted",
                     text: `${CATEGORIES.find((c) => c.id === exp.category)?.label || exp.category} · Paid by ${memberName(hh, exp.paidByMemberId)}`
-                  })
+                  }),
+                  metaBits.length > 0
+                    ? el("div", { class: "muted", style: "font-size:11px;margin-top:2px", text: metaBits.join(" · ") })
+                    : null
                 ]),
                 el("div", { class: "row" }, [
+                  exp.hasReceipt
+                    ? el("button", {
+                        class: "btn btn-tonal btn-sm",
+                        text: "Photo",
+                        onClick: () => openReceiptViewerWeb(exp)
+                      })
+                    : null,
                   el("span", { class: "mono title-sm", text: formatMoney(exp.totalCents, sym) }),
                   el("button", {
                     class: "btn btn-ghost",
                     text: "Delete",
-                    onClick: () => deleteExpenseWeb(exp.id)
+                    onClick: () => deleteExpenseWeb(exp)
                   })
                 ])
-              ])
-            ))
+              ]);
+            }))
       ])
     );
   } else if (state.activeTab === "bills") {
@@ -1330,7 +2414,9 @@ function renderDashboard() {
       ])
     );
   } else if (state.activeTab === "settings") {
-    const shareUrl = `${window.location.origin}${window.location.pathname}?code=${hh.inviteCode}`;
+    const shareUrl = `${CANONICAL_WEB_APP_URL}/?code=${hh.inviteCode}`;
+    const isHouseOwner = isHouseOwnerSession();
+    const members = memberList(hh);
     mainChildren.push(
       el("div", { class: "card row-between", style: "margin-bottom:14px" }, [
         el("div", {}, [
@@ -1363,12 +2449,68 @@ function renderDashboard() {
           }
         })
       ]),
+      el("div", { class: "card col", style: "margin-bottom:14px" }, [
+        el("div", { class: "row-between" }, [
+          el("h2", { class: "title-md", text: `Roommates (${members.length})` }),
+          isHouseOwner ? el("span", { class: "label-xs", text: "OWNER CONTROLS" }) : null
+        ]),
+        el("div", {}, members.map((m) => {
+          const isOwnerRow = m.memberId === hh.createdByUid;
+          const isMe = m.memberId === myId;
+          return el("div", { class: "expense-row" }, [
+            el("div", { class: "row" }, [
+              el("span", { class: "avatar", text: (m.name[0] || "R").toUpperCase() }),
+              el("div", {}, [
+                el("div", { class: "title-sm", text: m.name }),
+                el("div", {
+                  class: "muted",
+                  text: isOwnerRow
+                    ? (isMe ? "Homeowner (You)" : "Homeowner")
+                    : (isMe ? "Roommate (You)" : "Roommate")
+                })
+              ])
+            ]),
+            isHouseOwner && !isOwnerRow
+              ? el("button", {
+                  class: "btn btn-danger-outline btn-sm",
+                  text: "Kick",
+                  onClick: () => {
+                    state.confirmDialog = {
+                      title: `Kick ${m.name} permanently?`,
+                      body: `This permanently removes ${m.name} from ${hh.name} and ends their active session. Past expenses stay in history.`,
+                      confirmLabel: "Kick Permanently",
+                      onConfirm: () => kickRoommateWeb(m)
+                    };
+                    state.modal = "confirm";
+                    render();
+                  }
+                })
+              : null
+          ]);
+        }))
+      ]),
       el("div", { class: "card col" }, [
         el("div", { class: "title-sm", text: isHomeowner ? `Homeowner · ${state.firebaseUser.email || ""}` : `Roommate · ${state.roommateSession?.username || ""}` }),
         el("button", {
           class: "btn btn-outline btn-full",
-          text: isHomeowner ? "Sign Out" : "Leave Room",
+          text: isHomeowner ? "Sign Out" : "Switch Room / Log Out",
           onClick: exitSession
+        }),
+        el("button", {
+          class: "btn btn-danger-outline btn-full",
+          text: isHouseOwner ? "Delete House Permanently" : "Leave House Permanently",
+          onClick: () => {
+            state.confirmDialog = {
+              title: isHouseOwner ? `Delete ${hh.name} permanently?` : `Leave ${hh.name} permanently?`,
+              body: isHouseOwner
+                ? `This permanently deletes ${hh.name} and deactivates Homeowner Code ${hh.inviteCode} for all roommates.`
+                : `This permanently removes your roommate profile from ${hh.name}. You will need the Homeowner Code to rejoin later.`,
+              confirmLabel: isHouseOwner ? "Delete Permanently" : "Leave Permanently",
+              onConfirm: () => leaveOrDeleteHousePermanentlyWeb()
+            };
+            state.modal = "confirm";
+            render();
+          }
         })
       ])
     );
@@ -1391,7 +2533,9 @@ function renderDashboard() {
       ))
     ]),
     state.modal === "add_expense" ? renderAddExpenseModal() : null,
-    state.modal === "settle" ? renderSettleModal() : null
+    state.modal === "settle" ? renderSettleModal() : null,
+    state.modal === "receipt" ? renderReceiptModal() : null,
+    state.modal === "confirm" ? renderConfirmModal() : null
   ]);
 }
 
@@ -1431,7 +2575,7 @@ function boot() {
     return;
   }
 
-  const app = initializeApp({
+  firebaseApp = initializeApp({
     apiKey: cfg.apiKey,
     authDomain: cfg.authDomain,
     projectId: cfg.projectId,
@@ -1439,8 +2583,9 @@ function boot() {
     messagingSenderId: cfg.messagingSenderId,
     appId: cfg.appId
   });
-  auth = getAuth(app);
-  db = getFirestore(app, cfg.databaseId);
+  receiptAiModel = null;
+  auth = getAuth(firebaseApp);
+  db = getFirestore(firebaseApp, cfg.databaseId);
   state.firebaseReady = true;
 
   onAuthStateChanged(auth, (user) => {

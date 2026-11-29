@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Group
@@ -39,6 +41,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -108,9 +111,7 @@ fun SettingsSheetContent(
     state: HouseholdUiState.Ready,
     themeMode: AppThemeMode,
     onChangeThemeMode: (AppThemeMode) -> Unit,
-    webAppBaseUrl: String,
     webInviteUrl: String,
-    onUpdateWebAppUrl: (String) -> Boolean,
     onCopyWebLink: () -> Unit,
     onOpenWebApp: (String) -> Unit,
     onUpdateHouseholdSettings: (name: String, currencySymbol: String) -> Unit,
@@ -124,9 +125,11 @@ fun SettingsSheetContent(
     onOpenBillsTab: () -> Unit,
     onOpenRoomTab: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
-    onExitSession: () -> Unit
+    onExitSession: () -> Unit,
+    onLeaveHousePermanently: () -> Unit
 ) {
     val context = LocalContext.current
+    var showPermanentLeaveDialog by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val sym = state.household.currencySymbol
 
@@ -658,122 +661,68 @@ fun SettingsSheetContent(
             }
         }
 
-        // 4. Web App Access (Same Firebase API for Android + iPhone + Desktop)
-        run {
-            var editingUrl by remember { mutableStateOf(false) }
-            var urlDraft by remember(webAppBaseUrl) { mutableStateOf(webAppBaseUrl) }
-            var urlError by remember { mutableStateOf<String?>(null) }
-
-            LedgerCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+        // 4. Web App Access (Locked to https://room-ledger-marfa.web.app/)
+        LedgerCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = "Web App Access",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Same live database for iPhone & browser users.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                editingUrl = !editingUrl
-                                urlError = null
-                            },
-                            modifier = Modifier.testTag("settings_edit_web_url_button")
-                        ) {
-                            Text(if (editingUrl) "Done" else "Edit URL")
-                        }
-                    }
-
-                    Text(
-                        text = webInviteUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
-
-                    if (editingUrl) {
-                        OutlinedTextField(
-                            value = urlDraft,
-                            onValueChange = {
-                                urlError = null
-                                urlDraft = it.take(240)
-                            },
-                            label = { Text("Web App HTTPS URL") },
-                            placeholder = { Text("https://gen-lang-client-0389003474.web.app") },
-                            isError = urlError != null,
-                            supportingText = urlError?.let { msg -> { Text(msg) } },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_web_url_input")
+                    Column {
+                        Text(
+                            text = "Web App Access",
+                            style = MaterialTheme.typography.titleSmall
                         )
-                        Button(
-                            onClick = {
-                                if (onUpdateWebAppUrl(urlDraft)) {
-                                    editingUrl = false
-                                    urlError = null
-                                } else {
-                                    urlError = "Enter a valid https:// web address."
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_save_web_url_button")
-                        ) {
-                            Text("Save Web App URL")
-                        }
+                        Text(
+                            text = "Same live database for iPhone & browser users.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Text(
+                    text = webInviteUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(webInviteUrl))
+                            onCopyWebLink()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_copy_web_link_button")
                     ) {
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(webInviteUrl))
-                                onCopyWebLink()
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_copy_web_link_button")
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Copy Link")
-                        }
-                        FilledTonalButton(
-                            onClick = { onOpenWebApp(webInviteUrl) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_open_web_app_button")
-                        ) {
-                            Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Open Web")
-                        }
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Copy Link")
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenWebApp(webInviteUrl) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_open_web_app_button")
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Open Web")
                     }
                 }
             }
@@ -839,15 +788,77 @@ fun SettingsSheetContent(
                 onClick = onExitSession,
                 modifier = Modifier
                     .weight(1f)
+                    .height(48.dp)
                     .testTag("settings_sign_out_button")
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (state.isHomeowner) "Sign Out" else "Leave")
+                Text(if (state.isHomeowner) "Sign Out" else "Switch Room")
             }
         }
 
+        OutlinedButton(
+            onClick = { showPermanentLeaveDialog = true },
+            colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = MaterialTheme.colorScheme.error
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("settings_leave_house_permanently_button")
+        ) {
+            Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                if (state.isHouseOwner) "Delete House Permanently"
+                else "Leave House Permanently"
+            )
+        }
+
         Spacer(modifier = Modifier.height(20.dp))
+    }
+
+    if (showPermanentLeaveDialog) {
+        val isDeletingHouse = state.isHouseOwner
+        AlertDialog(
+            onDismissRequest = { showPermanentLeaveDialog = false },
+            title = {
+                Text(
+                    if (isDeletingHouse) "Delete ${state.household.name} permanently?"
+                    else "Leave ${state.household.name} permanently?"
+                )
+            },
+            text = {
+                Text(
+                    if (isDeletingHouse) {
+                        "This permanently deletes ${state.household.name} and deactivates Homeowner Code ${state.household.inviteCode} for everyone."
+                    } else {
+                        "This permanently removes your roommate profile from ${state.household.name}."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPermanentLeaveDialog = false
+                        onLeaveHousePermanently()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("settings_confirm_permanent_leave_button")
+                ) {
+                    Text(if (isDeletingHouse) "Delete Permanently" else "Leave Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermanentLeaveDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -293,6 +293,7 @@ service cloud.firestore {
                            isSignedIn() &&
                            request.auth.uid in existing().memberUids &&
                            request.auth.uid in incoming().memberUids &&
+                           existing().createdByUid in incoming().members &&
                            incoming().memberUids == existing().memberUids &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currencySymbol', 'members', 'rentIncludesElectricity', 'fixedRentCents', 'allowRoommatesRentSplit', 'updatedAt'])
                          ) ||
@@ -324,14 +325,54 @@ service cloud.firestore {
                            incoming().memberUids == existing().memberUids &&
                            incoming().members == existing().members &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['rentIncludesElectricity', 'fixedRentCents', 'updatedAt'])
+                         ) ||
+                         // Action 5: Homeowner permanently kicks a non-owner roommate (including linked UID if any)
+                         (
+                           isSignedIn() &&
+                           request.auth.uid == existing().createdByUid &&
+                           existing().createdByUid in incoming().memberUids &&
+                           existing().createdByUid in incoming().members &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt']) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           existing().members.size() > 1 &&
+                           incoming().members.size() == existing().members.size() - 1 &&
+                           existing().members.keys().hasAll(incoming().members.keys()) &&
+                           incoming().members.diff(existing().members).affectedKeys().size() == 1 &&
+                           incoming().members.diff(existing().members).removedKeys().size() == 1
+                         ) ||
+                         // Action 6: Roommate permanently leaves household (strictly subtractive: removes 1 non-owner slot)
+                         (
+                           request.auth == null &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt']) &&
+                           existing().members.size() > 1 &&
+                           incoming().members.size() == existing().members.size() - 1 &&
+                           existing().members.keys().hasAll(incoming().members.keys()) &&
+                           existing().createdByUid in incoming().members &&
+                           incoming().members.diff(existing().members).affectedKeys().size() == 1 &&
+                           incoming().members.diff(existing().members).removedKeys().size() == 1
+                         ) ||
+                         // Action 7: Signed-in non-owner member permanently leaves household
+                         (
+                           isSignedIn() &&
+                           request.auth.uid != existing().createdByUid &&
+                           request.auth.uid in existing().memberUids &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().createdByUid in incoming().memberUids &&
+                           existing().createdByUid in incoming().members &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt']) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           !(request.auth.uid in incoming().members) &&
+                           incoming().members.diff(existing().members).affectedKeys().hasOnly([request.auth.uid]) &&
+                           incoming().members.diff(existing().members).removedKeys().hasOnly([request.auth.uid])
                          )
                        );
 
       // Strictly homeowner-only household deletion
       allow delete: if isSignedIn() &&
                        isValidId(householdId) &&
-                       existing().createdByUid == request.auth.uid &&
-                       existing().memberUids == [request.auth.uid];
+                       existing().createdByUid == request.auth.uid;
 
       // --- 3A. EXPENSES SUBCOLLECTION ---
       match /expenses/{expenseId} {

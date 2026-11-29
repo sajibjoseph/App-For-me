@@ -33,7 +33,8 @@ data class ReceiptMetadata(
     val locationLabel: String?,
     val latitude: Double?,
     val longitude: Double?,
-    val locationPermissionGranted: Boolean
+    val locationPermissionGranted: Boolean,
+    val dateFromExif: Boolean = false
 )
 
 class ReceiptMetadataExtractor {
@@ -43,6 +44,7 @@ class ReceiptMetadataExtractor {
             val now = Date()
             var dateLabel = SimpleDateFormat("MMM d, yyyy", Locale.US).format(now)
             var timeLabel = SimpleDateFormat("h:mm a", Locale.US).format(now)
+            var dateFromExif = false
             var exifLat: Double? = null
             var exifLng: Double? = null
 
@@ -57,6 +59,7 @@ class ReceiptMetadataExtractor {
                         if (parsed != null) {
                             dateLabel = SimpleDateFormat("MMM d, yyyy", Locale.US).format(parsed)
                             timeLabel = SimpleDateFormat("h:mm a", Locale.US).format(parsed)
+                            dateFromExif = true
                         }
                     }
                     val latLong = exif.latLong
@@ -95,7 +98,8 @@ class ReceiptMetadataExtractor {
                 locationLabel = placeLabel,
                 latitude = lat,
                 longitude = lng,
-                locationPermissionGranted = hasLocationPermission
+                locationPermissionGranted = hasLocationPermission,
+                dateFromExif = dateFromExif
             )
         }
 

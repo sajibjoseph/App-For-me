@@ -86,6 +86,9 @@ class AddExpenseViewModel(
 
     private var scanJob: Job? = null
     private var metadataJob: Job? = null
+    private var aiParsedDate: String? = null
+    private var aiParsedTime: String? = null
+    private var aiParsedLocation: String? = null
 
     fun resetForHousehold(
         household: Household,
@@ -98,6 +101,9 @@ class AddExpenseViewModel(
     ) {
         scanJob?.cancel()
         metadataJob?.cancel()
+        aiParsedDate = null
+        aiParsedTime = null
+        aiParsedLocation = null
         val members = household.memberList()
         val memberIds = members.map { it.memberId }.toSet()
         val equalPct = if (members.isNotEmpty()) {
@@ -172,6 +178,9 @@ class AddExpenseViewModel(
     fun clearReceipt() {
         scanJob?.cancel()
         metadataJob?.cancel()
+        aiParsedDate = null
+        aiParsedTime = null
+        aiParsedLocation = null
         _state.update {
             it.copy(
                 receiptUri = null,
@@ -186,6 +195,9 @@ class AddExpenseViewModel(
         val appContext = context.applicationContext
         scanJob?.cancel()
         metadataJob?.cancel()
+        aiParsedDate = null
+        aiParsedTime = null
+        aiParsedLocation = null
         _state.update {
             it.copy(
                 receiptUri = uri,
@@ -200,8 +212,24 @@ class AddExpenseViewModel(
             val metadata = metadataExtractor.extractInBackground(appContext, uri)
             _state.update { current ->
                 if (current.receiptUri != uri) return@update current
-                val mergedLocation = metadata.locationLabel ?: current.metadata?.locationLabel
-                current.copy(metadata = metadata.copy(locationLabel = mergedLocation))
+                val mergedDate = if (metadata.dateFromExif) {
+                    metadata.dateLabel
+                } else {
+                    aiParsedDate ?: metadata.dateLabel
+                }
+                val mergedTime = if (metadata.dateFromExif) {
+                    metadata.timeLabel
+                } else {
+                    aiParsedTime ?: metadata.timeLabel
+                }
+                val mergedLocation = metadata.locationLabel ?: aiParsedLocation ?: current.metadata?.locationLabel
+                current.copy(
+                    metadata = metadata.copy(
+                        dateLabel = mergedDate,
+                        timeLabel = mergedTime,
+                        locationLabel = mergedLocation
+                    )
+                )
             }
         }
 
@@ -225,22 +253,41 @@ class AddExpenseViewModel(
 
             val aiResult = receiptAiService.analyzeReceipt(bitmap)
             aiResult.onSuccess { parsed ->
+                aiParsedDate = parsed.purchaseDate
+                aiParsedTime = parsed.purchaseTime
+                aiParsedLocation = parsed.storeLocation
                 _state.update { current ->
                     if (current.receiptUri != uri) return@update current
                     val existingMeta = current.metadata
                     val updatedMeta = if (existingMeta != null) {
+                        val dateLabel = if (existingMeta.dateFromExif) {
+                            existingMeta.dateLabel
+                        } else {
+                            parsed.purchaseDate ?: existingMeta.dateLabel
+                        }
+                        val timeLabel = if (existingMeta.dateFromExif) {
+                            existingMeta.timeLabel
+                        } else {
+                            parsed.purchaseTime ?: existingMeta.timeLabel
+                        }
                         existingMeta.copy(
-                            locationLabel = existingMeta.locationLabel ?: parsed.storeLocation,
-                            dateLabel = existingMeta.dateLabel.ifBlank { parsed.purchaseDate.orEmpty() }
+                            dateLabel = dateLabel,
+                            timeLabel = timeLabel,
+                            locationLabel = existingMeta.locationLabel ?: parsed.storeLocation
                         )
-                    } else if (!parsed.purchaseDate.isNullOrBlank() || !parsed.storeLocation.isNullOrBlank()) {
+                    } else if (
+                        !parsed.purchaseDate.isNullOrBlank() ||
+                        !parsed.purchaseTime.isNullOrBlank() ||
+                        !parsed.storeLocation.isNullOrBlank()
+                    ) {
                         ReceiptMetadata(
                             dateLabel = parsed.purchaseDate.orEmpty(),
-                            timeLabel = "",
+                            timeLabel = parsed.purchaseTime.orEmpty(),
                             locationLabel = parsed.storeLocation,
                             latitude = null,
                             longitude = null,
-                            locationPermissionGranted = metadataExtractor.hasForegroundLocationPermission(appContext)
+                            locationPermissionGranted = metadataExtractor.hasForegroundLocationPermission(appContext),
+                            dateFromExif = false
                         )
                     } else {
                         null
@@ -278,7 +325,19 @@ class AddExpenseViewModel(
         val appContext = context.applicationContext
         viewModelScope.launch {
             val meta = metadataExtractor.extractInBackground(appContext, uri)
-            _state.update { it.copy(metadata = meta) }
+            _state.update { current ->
+                if (current.receiptUri != uri) return@update current
+                val mergedDate = if (meta.dateFromExif) meta.dateLabel else (aiParsedDate ?: meta.dateLabel)
+                val mergedTime = if (meta.dateFromExif) meta.timeLabel else (aiParsedTime ?: meta.timeLabel)
+                val mergedLocation = meta.locationLabel ?: aiParsedLocation ?: current.metadata?.locationLabel
+                current.copy(
+                    metadata = meta.copy(
+                        dateLabel = mergedDate,
+                        timeLabel = mergedTime,
+                        locationLabel = mergedLocation
+                    )
+                )
+            }
         }
     }
 

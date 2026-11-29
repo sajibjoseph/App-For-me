@@ -184,7 +184,7 @@ fun AddExpenseSheetContent(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Upload Receipt (AI Auto-Fill + Auto Date & Location)",
+                        text = "Receipt Photo & Fast OCR",
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
@@ -246,18 +246,42 @@ fun AddExpenseSheetContent(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            IconButton(
-                                onClick = { viewModel.clearReceipt() },
+                            Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(6.dp)
+                                    .padding(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surface) {
-                                    Icon(
-                                        Icons.Rounded.Close,
-                                        contentDescription = "Remove receipt",
-                                        modifier = Modifier.padding(4.dp)
-                                    )
+                                if (state.aiStatus !is AiScanStatus.Scanning) {
+                                    Surface(
+                                        onClick = {
+                                            state.receiptUri?.let { uri ->
+                                                viewModel.onReceiptImageSelected(context, uri)
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.testTag("rescan_receipt_ocr_button")
+                                    ) {
+                                        Text(
+                                            text = "Re-scan OCR",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { viewModel.clearReceipt() }
+                                ) {
+                                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surface) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Remove receipt",
+                                            modifier = Modifier.padding(4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -272,7 +296,7 @@ fun AddExpenseSheetContent(
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     Text(
-                                        text = "Reading receipt with Gemini & stamping metadata...",
+                                        text = "Running fast OCR & tagging date/location...",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )
@@ -299,18 +323,40 @@ fun AddExpenseSheetContent(
                                     shape = MaterialTheme.shapes.small,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = status.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = RoomLedgerThemeTokens.extended.negative,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = status.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RoomLedgerThemeTokens.extended.negative,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                state.receiptUri?.let { uri ->
+                                                    viewModel.onReceiptImageSelected(context, uri)
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("retry_ai_scan_button")
+                                        ) {
+                                            Text("Retry")
+                                        }
+                                    }
                                 }
                             }
                         }
 
                         // Background Metadata Strip (Time, Date, Location)
                         state.metadata?.let { meta ->
+                            val dateTimeText = listOf(meta.dateLabel, meta.timeLabel)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · ")
+                                .ifBlank { "Captured just now" }
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = MaterialTheme.shapes.small,
@@ -326,7 +372,7 @@ fun AddExpenseSheetContent(
                                     ) {
                                         Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Text(
-                                            text = "${meta.dateLabel} · ${meta.timeLabel}",
+                                            text = dateTimeText,
                                             style = MaterialTheme.typography.labelMedium
                                         )
                                     }

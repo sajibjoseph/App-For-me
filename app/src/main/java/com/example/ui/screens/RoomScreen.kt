@@ -21,18 +21,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -83,12 +87,14 @@ fun RoomScreen(
     onUpdateHouseholdSettings: (name: String, currencySymbol: String) -> Unit,
     onAddRoommate: (name: String, openingBalanceCents: Long) -> Unit,
     onUpdateRoommate: (memberId: String, name: String, openingBalanceCents: Long) -> Unit,
+    onKickRoommate: (memberId: String) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onShareInviteCode: (String) -> Unit,
     onCopiedCode: () -> Unit,
     onCopiedWebLink: () -> Unit,
     onOpenWebApp: (String) -> Unit,
-    onExitSession: () -> Unit
+    onExitSession: () -> Unit,
+    onLeaveHousePermanently: () -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -97,7 +103,9 @@ fun RoomScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var editingMember by remember { mutableStateOf<RoommateEntry?>(null) }
+    var kickingMember by remember { mutableStateOf<RoommateEntry?>(null) }
     var showEditHouseholdDialog by remember { mutableStateOf(false) }
+    var showPermanentLeaveDialog by remember { mutableStateOf(false) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -348,11 +356,26 @@ fun RoomScreen(
                         )
                     }
                     if (state.isHomeowner) {
-                        IconButton(onClick = { editingMember = member }) {
+                        IconButton(
+                            onClick = { editingMember = member },
+                            modifier = Modifier.testTag("edit_roommate_${member.memberId}")
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit roommate",
+                                contentDescription = "Edit roommate ${member.name}",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (state.isHouseOwner && !isOwnerRow) {
+                        IconButton(
+                            onClick = { kickingMember = member },
+                            modifier = Modifier.testTag("kick_roommate_${member.memberId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PersonRemove,
+                                contentDescription = "Kick ${member.name} permanently",
+                                tint = MaterialTheme.colorScheme.error
                             )
                         }
                     }
@@ -431,11 +454,33 @@ fun RoomScreen(
                         onClick = onExitSession,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(48.dp)
                             .testTag("sign_out_button")
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (state.isHomeowner) "Sign Out" else "Leave Room")
+                        Text(if (state.isHomeowner) "Sign Out" else "Switch Room / Log Out")
+                    }
+                    OutlinedButton(
+                        onClick = { showPermanentLeaveDialog = true },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag(
+                                if (state.isHouseOwner) "delete_house_permanently_button"
+                                else "leave_house_permanently_button"
+                            )
+                    ) {
+                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (state.isHouseOwner) "Delete House Permanently"
+                            else "Leave House Permanently"
+                        )
                     }
                 }
             }
@@ -478,6 +523,80 @@ fun RoomScreen(
             onSave = { name, currency ->
                 onUpdateHouseholdSettings(name, currency)
                 showEditHouseholdDialog = false
+            }
+        )
+    }
+
+    kickingMember?.let { member ->
+        AlertDialog(
+            onDismissRequest = { kickingMember = null },
+            title = { Text("Kick ${member.name}?") },
+            text = {
+                Text(
+                    "This will permanently remove ${member.name} from ${state.household.name} and end their active session. Past shared expenses will remain in history."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onKickRoommate(member.memberId)
+                        kickingMember = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_kick_roommate_button")
+                ) {
+                    Text("Kick Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { kickingMember = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showPermanentLeaveDialog) {
+        val isDeletingHouse = state.isHouseOwner
+        AlertDialog(
+            onDismissRequest = { showPermanentLeaveDialog = false },
+            title = {
+                Text(
+                    if (isDeletingHouse) "Delete ${state.household.name} permanently?"
+                    else "Leave ${state.household.name} permanently?"
+                )
+            },
+            text = {
+                Text(
+                    if (isDeletingHouse) {
+                        "This permanently deletes ${state.household.name} and deactivates Homeowner Code ${state.household.inviteCode} for all roommates. You can create a new home afterward."
+                    } else {
+                        "This permanently removes your roommate profile from ${state.household.name}. You will need the Homeowner Code to rejoin later."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPermanentLeaveDialog = false
+                        onLeaveHousePermanently()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_permanent_leave_button")
+                ) {
+                    Text(if (isDeletingHouse) "Delete Permanently" else "Leave Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPermanentLeaveDialog = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }

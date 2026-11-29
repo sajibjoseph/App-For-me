@@ -480,6 +480,101 @@ class HouseholdRepository(
         }
     }
 
+    suspend fun kickRoommate(
+        household: Household,
+        memberId: String
+    ): Result<String> {
+        val path = "households/${household.id}"
+        return try {
+            val uid = requireHomeownerUid()
+            require(uid == household.createdByUid) { "Only the homeowner can kick roommates." }
+            require(memberId != household.createdByUid) { "The homeowner cannot be kicked." }
+            val target = household.members[memberId]
+                ?: return Result.failure(IllegalArgumentException("Roommate not found."))
+            require(household.members.size > 1) { "Cannot remove the last member of the household." }
+
+            val updates = mutableMapOf<String, Any>(
+                "members.$memberId" to FieldValue.delete(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (target.linkedUid.isNotBlank() && target.linkedUid != household.createdByUid) {
+                updates["memberUids"] = FieldValue.arrayRemove(target.linkedUid)
+            }
+            db.collection("households").document(household.id).update(updates).await()
+            Result.success(target.name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveHouseholdPermanently(
+        household: Household,
+        memberId: String,
+        isHomeownerSession: Boolean
+    ): Result<Unit> {
+        val path = "households/${household.id}"
+        return try {
+            val hhRef = db.collection("households").document(household.id)
+            if (!isHomeownerSession) {
+                require(memberId.isNotBlank()) { "Invalid roommate session." }
+                require(memberId != household.createdByUid) { "Homeowner must delete the house instead." }
+                if (memberId !in household.members) {
+                    return Result.success(Unit)
+                }
+                hhRef.update(
+                    mapOf(
+                        "members.$memberId" to FieldValue.delete(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(Unit)
+            } else {
+                val uid = requireHomeownerUid()
+                val userRef = db.collection("users").document(uid)
+                val batch = db.batch()
+                if (uid == household.createdByUid) {
+                    if (household.inviteCode.isNotBlank()) {
+                        batch.delete(db.collection("inviteCodes").document(household.inviteCode))
+                    }
+                    batch.delete(hhRef)
+                    batch.update(
+                        userRef,
+                        mapOf(
+                            "householdId" to null,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batch.update(
+                        hhRef,
+                        mapOf(
+                            "memberUids" to FieldValue.arrayRemove(uid),
+                            "members.$uid" to FieldValue.delete(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    batch.update(
+                        userRef,
+                        mapOf(
+                            "householdId" to null,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+                Result.success(Unit)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateAllOpeningBalances(
         household: Household,
         openingBalancesByMemberId: Map<String, Long>

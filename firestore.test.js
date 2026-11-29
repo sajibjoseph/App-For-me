@@ -521,3 +521,169 @@ test("5. Rent + Electricity auto-split rule settings work for homeowner and room
   );
 });
 
+test("6. Homeowner kick, roommate permanent leave, signed-in leave, and permanent house deletion", async () => {
+  const homeownerDb = testEnv.authenticatedContext(HOMEOWNER_UID).firestore(DATABASE_ID);
+  const roommateDb = testEnv.unauthenticatedContext().firestore(DATABASE_ID);
+  const signedInMemberUid = "user_member_signed_in_03";
+  const signedInMemberDb = testEnv.authenticatedContext(signedInMemberUid).firestore(DATABASE_ID);
+
+  const ownerProfile = {
+    name: "Sajib",
+    avatarColorHex: "#111318",
+    openingBalanceCents: 0,
+    linkedUid: HOMEOWNER_UID,
+  };
+  const alifProfile = {
+    name: "Alif",
+    avatarColorHex: "#374151",
+    openingBalanceCents: 0,
+    linkedUid: "",
+  };
+  const moududProfile = {
+    name: "Moudud",
+    avatarColorHex: "#4B5563",
+    openingBalanceCents: 0,
+    linkedUid: "",
+  };
+  const signedInProfile = {
+    name: "Nadia",
+    avatarColorHex: "#1F2937",
+    openingBalanceCents: 0,
+    linkedUid: signedInMemberUid,
+  };
+
+  const setup = homeownerDb.batch();
+  setup.set(homeownerDb.collection("users").doc(HOMEOWNER_UID), {
+    userId: HOMEOWNER_UID,
+    displayName: "Sajib",
+    email: "sajib@example.com",
+    householdId: HOUSEHOLD_ID,
+    notificationsEnabled: true,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  });
+  setup.set(homeownerDb.collection("households").doc(HOUSEHOLD_ID), {
+    name: "MARFA",
+    inviteCode: HOMEOWNER_CODE,
+    currencySymbol: "$",
+    memberUids: [HOMEOWNER_UID],
+    members: {
+      [HOMEOWNER_UID]: ownerProfile,
+      [ROOMMATE_ALIF_ID]: alifProfile,
+      [ROOMMATE_MOUDUD_ID]: moududProfile,
+    },
+    createdByUid: HOMEOWNER_UID,
+    createdAt: pastTime(),
+    updatedAt: pastTime(),
+  });
+  setup.set(homeownerDb.collection("inviteCodes").doc(HOMEOWNER_CODE), {
+    code: HOMEOWNER_CODE,
+    householdId: HOUSEHOLD_ID,
+    householdName: "MARFA",
+    createdByUid: HOMEOWNER_UID,
+    createdAt: pastTime(),
+  });
+  await assertSucceeds(setup.commit());
+
+  const hhRefOwner = homeownerDb.collection("households").doc(HOUSEHOLD_ID);
+  const hhRefRoommate = roommateDb.collection("households").doc(HOUSEHOLD_ID);
+  const hhRefSignedIn = signedInMemberDb.collection("households").doc(HOUSEHOLD_ID);
+
+  // Signed-in non-owner joins via Action 3
+  await assertSucceeds(
+    hhRefSignedIn.update({
+      memberUids: [HOMEOWNER_UID, signedInMemberUid],
+      members: {
+        [HOMEOWNER_UID]: ownerProfile,
+        [ROOMMATE_ALIF_ID]: alifProfile,
+        [ROOMMATE_MOUDUD_ID]: moududProfile,
+        [signedInMemberUid]: signedInProfile,
+      },
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Roommate CANNOT remove homeowner
+  await assertFails(
+    hhRefRoommate.update({
+      members: {
+        [ROOMMATE_ALIF_ID]: alifProfile,
+        [ROOMMATE_MOUDUD_ID]: moududProfile,
+        [signedInMemberUid]: signedInProfile,
+      },
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Roommate CANNOT bulk-remove 2 roommates at once
+  await assertFails(
+    hhRefRoommate.update({
+      members: {
+        [HOMEOWNER_UID]: ownerProfile,
+        [signedInMemberUid]: signedInProfile,
+      },
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Roommate permanently leaves (removes strictly 1 non-owner slot: Alif)
+  await assertSucceeds(
+    hhRefRoommate.update({
+      members: {
+        [HOMEOWNER_UID]: ownerProfile,
+        [ROOMMATE_MOUDUD_ID]: moududProfile,
+        [signedInMemberUid]: signedInProfile,
+      },
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Homeowner CANNOT remove themselves from members
+  await assertFails(
+    hhRefOwner.update({
+      members: {
+        [ROOMMATE_MOUDUD_ID]: moududProfile,
+        [signedInMemberUid]: signedInProfile,
+      },
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Homeowner kicks code-based roommate Moudud
+  await assertSucceeds(
+    hhRefOwner.update({
+      members: {
+        [HOMEOWNER_UID]: ownerProfile,
+        [signedInMemberUid]: signedInProfile,
+      },
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Signed-in non-owner permanently leaves household (Action 7)
+  await assertSucceeds(
+    hhRefSignedIn.update({
+      memberUids: [HOMEOWNER_UID],
+      members: {
+        [HOMEOWNER_UID]: ownerProfile,
+      },
+      updatedAt: pastTime(),
+    })
+  );
+
+  // Non-owner CANNOT delete the household
+  await assertFails(hhRefSignedIn.delete());
+  await assertFails(hhRefRoommate.delete());
+
+  // Homeowner permanently deletes household + invite code + clears users/{uid}.householdId
+  const delBatch = homeownerDb.batch();
+  delBatch.delete(homeownerDb.collection("inviteCodes").doc(HOMEOWNER_CODE));
+  delBatch.delete(hhRefOwner);
+  delBatch.update(homeownerDb.collection("users").doc(HOMEOWNER_UID), {
+    householdId: null,
+    updatedAt: pastTime(),
+  });
+  await assertSucceeds(delBatch.commit());
+});
+
+
