@@ -1,6 +1,9 @@
 package com.example.ui
 
 import android.content.Intent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.Group
@@ -28,13 +32,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -310,7 +318,10 @@ private fun ActiveHouseholdHost(
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useNavRail) {
-                        NavigationRail(modifier = Modifier.fillMaxHeight()) {
+                        NavigationRail(
+                            modifier = Modifier.fillMaxHeight(),
+                            containerColor = MaterialTheme.colorScheme.surface
+                        ) {
                             TopDestination.entries.forEach { dest ->
                                 val selected = currentRoute == dest.route
                                 NavigationRailItem(
@@ -322,7 +333,14 @@ private fun ActiveHouseholdHost(
                                             contentDescription = dest.label
                                         )
                                     },
-                                    label = { Text(dest.label) }
+                                    label = { Text(dest.label) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 )
                             }
                         }
@@ -330,25 +348,42 @@ private fun ActiveHouseholdHost(
 
                     Scaffold(
                         modifier = Modifier.weight(1f),
+                        containerColor = MaterialTheme.colorScheme.background,
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         contentWindowInsets = WindowInsets.safeDrawing,
                         bottomBar = {
                             if (!useNavRail) {
-                                NavigationBar(windowInsets = WindowInsets.navigationBars) {
-                                    TopDestination.entries.forEach { dest ->
-                                        val selected = currentRoute == dest.route
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { navigateTab(dest) },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                    contentDescription = dest.label
-                                                )
-                                            },
-                                            label = { Text(dest.label) },
-                                            modifier = Modifier.testTag("nav_${dest.route}")
-                                        )
+                                Column {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    )
+                                    NavigationBar(
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                        tonalElevation = 0.dp,
+                                        windowInsets = WindowInsets.navigationBars
+                                    ) {
+                                        TopDestination.entries.forEach { dest ->
+                                            val selected = currentRoute == dest.route
+                                            NavigationBarItem(
+                                                selected = selected,
+                                                onClick = { navigateTab(dest) },
+                                                icon = {
+                                                    Icon(
+                                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                        contentDescription = dest.label
+                                                    )
+                                                },
+                                                label = { Text(dest.label) },
+                                                colors = NavigationBarItemDefaults.colors(
+                                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                                ),
+                                                modifier = Modifier.testTag("nav_${dest.route}")
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -357,8 +392,13 @@ private fun ActiveHouseholdHost(
                             if (currentRoute == TopDestination.HOME.route || currentRoute == TopDestination.HISTORY.route) {
                                 ExtendedFloatingActionButton(
                                     onClick = openAddExpense,
+                                    shape = RoundedCornerShape(18.dp),
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    elevation = FloatingActionButtonDefaults.elevation(
+                                        defaultElevation = 4.dp,
+                                        pressedElevation = 8.dp
+                                    ),
                                     icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                                     text = { Text("Add Expense") },
                                     modifier = Modifier.testTag("fab_add_expense")
@@ -375,6 +415,10 @@ private fun ActiveHouseholdHost(
                             NavHost(
                                 navController = navController,
                                 startDestination = TopDestination.HOME.route,
+                                enterTransition = { fadeIn(animationSpec = tween(220)) },
+                                exitTransition = { fadeOut(animationSpec = tween(180)) },
+                                popEnterTransition = { fadeIn(animationSpec = tween(220)) },
+                                popExitTransition = { fadeOut(animationSpec = tween(180)) },
                                 modifier = Modifier
                                     .widthIn(max = 840.dp)
                                     .fillMaxWidth()
@@ -455,7 +499,9 @@ private fun ActiveHouseholdHost(
                 val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 ModalBottomSheet(
                     onDismissRequest = { showAddExpenseSheet = false },
-                    sheetState = sheetState
+                    sheetState = sheetState,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    containerColor = MaterialTheme.colorScheme.surface
                 ) {
                     AddExpenseSheetContent(
                         household = current.household,

@@ -22,8 +22,12 @@ data class RoomLedgerExtendedColors(
     val warning: Color,
     val warningContainer: Color,
     val heroStart: Color,
+    val heroMid: Color,
     val heroEnd: Color,
-    val cardBorder: Color
+    val heroGlow: Color,
+    val cardBorder: Color,
+    val subtleShadow: Color,
+    val isDark: Boolean
 )
 
 val LocalExtendedColors = staticCompositionLocalOf {
@@ -35,8 +39,12 @@ val LocalExtendedColors = staticCompositionLocalOf {
         warning = Amber600,
         warningContainer = Amber50,
         heroStart = Slate900,
-        heroEnd = Emerald900,
-        cardBorder = Slate200
+        heroMid = Emerald950,
+        heroEnd = Emerald800,
+        heroGlow = Emerald400,
+        cardBorder = Slate200,
+        subtleShadow = Color(0x140F172A),
+        isDark = false
     )
 }
 
@@ -56,7 +64,7 @@ private val LightColorScheme = lightColorScheme(
     surface = SurfaceWhite,
     onSurface = Slate900,
     surfaceVariant = Slate100,
-    onSurfaceVariant = Slate600,
+    onSurfaceVariant = Slate500,
     outline = Slate300,
     outlineVariant = Slate200,
     error = Coral600,
@@ -66,7 +74,7 @@ private val LightColorScheme = lightColorScheme(
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Emerald500,
+    primary = Emerald400,
     onPrimary = Slate950,
     primaryContainer = Emerald900,
     onPrimaryContainer = Emerald100,
@@ -74,7 +82,7 @@ private val DarkColorScheme = darkColorScheme(
     onSecondary = Slate950,
     secondaryContainer = DarkCardElevated,
     onSecondaryContainer = Slate100,
-    tertiary = Emerald400,
+    tertiary = Emerald300,
     onTertiary = Slate950,
     background = Slate950,
     onBackground = Slate100,
@@ -83,7 +91,7 @@ private val DarkColorScheme = darkColorScheme(
     surfaceVariant = DarkCardElevated,
     onSurfaceVariant = Slate400,
     outline = Slate700,
-    outlineVariant = Slate800,
+    outlineVariant = DarkCardBorder,
     error = Coral400,
     onError = Slate950,
     errorContainer = Coral950,
@@ -98,27 +106,35 @@ private val LightExtendedColors = RoomLedgerExtendedColors(
     warning = Amber600,
     warningContainer = Amber50,
     heroStart = Slate900,
-    heroEnd = Emerald900,
-    cardBorder = Slate200
+    heroMid = Emerald950,
+    heroEnd = Emerald800,
+    heroGlow = Emerald400,
+    cardBorder = Slate200,
+    subtleShadow = Color(0x140F172A),
+    isDark = false
 )
 
 private val DarkExtendedColors = RoomLedgerExtendedColors(
     positive = Emerald400,
-    positiveContainer = Emerald900,
+    positiveContainer = Emerald950,
     negative = Coral400,
     negativeContainer = Coral950,
     warning = Amber400,
     warningContainer = Amber950,
-    heroStart = DarkCardElevated,
+    heroStart = Color(0xFF0E1A2F),
+    heroMid = Emerald950,
     heroEnd = Emerald900,
-    cardBorder = Slate800
+    heroGlow = Emerald500,
+    cardBorder = DarkCardBorder,
+    subtleShadow = Color(0x33000000),
+    isDark = true
 )
 
 val RoomLedgerShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(32.dp)
 )
 
 @Composable

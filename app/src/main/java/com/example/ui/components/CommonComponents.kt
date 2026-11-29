@@ -5,9 +5,11 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Home
@@ -24,7 +26,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -74,13 +79,19 @@ fun MemberAvatar(
     size: Dp = 36.dp,
     modifier: Modifier = Modifier
 ) {
-    val bg = remember(colorHex) { parseHexColor(colorHex) }
+    val baseColor = remember(colorHex) { parseHexColor(colorHex) }
+    val lightColor = remember(baseColor) { lerp(baseColor, Color.White, 0.24f) }
     val initial = name.trim().firstOrNull()?.uppercase() ?: "R"
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(bg),
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(lightColor, baseColor)
+                )
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -96,11 +107,21 @@ fun LedgerCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val extended = RoomLedgerThemeTokens.extended
+    val shape = MaterialTheme.shapes.medium
     Card(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.medium,
+        modifier = modifier.shadow(
+            elevation = if (extended.isDark) 2.dp else 8.dp,
+            shape = shape,
+            ambientColor = extended.subtleShadow,
+            spotColor = extended.subtleShadow
+        ),
+        shape = shape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, RoomLedgerThemeTokens.extended.cardBorder),
+        border = BorderStroke(
+            width = 1.dp,
+            color = extended.cardBorder.copy(alpha = if (extended.isDark) 0.9f else 0.75f)
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         content()
@@ -114,11 +135,19 @@ fun CategoryBadgeIcon(
     modifier: Modifier = Modifier
 ) {
     val accent = categoryAccentColor(category)
+    val badgeShape = RoundedCornerShape(size * 0.32f)
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(accent.copy(alpha = 0.13f)),
+            .clip(badgeShape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.18f),
+                        accent.copy(alpha = 0.08f)
+                    )
+                )
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(

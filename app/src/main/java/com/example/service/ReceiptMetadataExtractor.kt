@@ -115,17 +115,18 @@ class ReceiptMetadataExtractor {
     private suspend fun fetchCurrentLocationSafe(context: Context): Location? {
         return try {
             val client = LocationServices.getFusedLocationProviderClient(context)
+            // Try instant cached location first (~15ms) if recent (within 15 minutes)
+            val cached = withTimeoutOrNull(800L) {
+                client.lastLocation.await()
+            }
+            if (cached != null && (System.currentTimeMillis() - cached.time) <= 15 * 60 * 1000L) {
+                return cached
+            }
             val cts = CancellationTokenSource()
-            val fresh = withTimeoutOrNull(4_000L) {
+            val fresh = withTimeoutOrNull(2_500L) {
                 client.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token).await()
             }
-            if (fresh != null) {
-                fresh
-            } else {
-                withTimeoutOrNull(2_000L) {
-                    client.lastLocation.await()
-                }
-            }
+            fresh ?: cached
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -140,7 +141,7 @@ class ReceiptMetadataExtractor {
         return try {
             val geocoder = Geocoder(context, Locale.getDefault())
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                withTimeoutOrNull(3_000L) {
+                withTimeoutOrNull(2_000L) {
                     suspendCancellableCoroutine { cont ->
                         geocoder.getFromLocation(lat, lng, 1) { addresses ->
                             val first = addresses.firstOrNull()

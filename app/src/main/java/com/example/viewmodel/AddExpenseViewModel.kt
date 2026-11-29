@@ -13,7 +13,7 @@ import com.example.domain.MonthlyLedgerCalculator
 import com.example.service.ReceiptAiService
 import com.example.service.ReceiptMetadata
 import com.example.service.ReceiptMetadataExtractor
-import kotlinx.coroutines.async
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,7 +67,12 @@ class AddExpenseViewModel(
     private val _state = MutableStateFlow(AddExpenseUiState())
     val state: StateFlow<AddExpenseUiState> = _state.asStateFlow()
 
+    private var scanJob: Job? = null
+    private var metadataJob: Job? = null
+
     fun resetForHousehold(household: Household, currentMemberId: String, monthKey: String) {
+        scanJob?.cancel()
+        metadataJob?.cancel()
         val members = household.memberList()
         val memberIds = members.map { it.memberId }.toSet()
         val equalPct = if (members.isNotEmpty()) {
@@ -112,6 +117,8 @@ class AddExpenseViewModel(
     }
 
     fun clearReceipt() {
+        scanJob?.cancel()
+        metadataJob?.cancel()
         _state.update {
             it.copy(
                 receiptUri = null,
@@ -124,25 +131,30 @@ class AddExpenseViewModel(
 
     fun onReceiptImageSelected(context: Context, uri: Uri) {
         val appContext = context.applicationContext
+        scanJob?.cancel()
+        metadataJob?.cancel()
         _state.update {
             it.copy(
                 receiptUri = uri,
+                receiptBase64 = null,
                 aiStatus = AiScanStatus.Scanning,
                 saveError = null
             )
         }
-        viewModelScope.launch {
-            val metadataDeferred = async {
-                metadataExtractor.extractInBackground(appContext, uri)
-            }
-            val bitmapDeferred = async {
-                receiptAiService.loadBitmapFromUri(appContext, uri)
-            }
 
-            val metadata = metadataDeferred.await()
-            _state.update { it.copy(metadata = metadata) }
+        // 1. Run EXIF + location metadata completely in parallel (NEVER blocks OCR!)
+        metadataJob = viewModelScope.launch {
+            val metadata = metadataExtractor.extractInBackground(appContext, uri)
+            _state.update { current ->
+                if (current.receiptUri != uri) return@update current
+                val mergedLocation = metadata.locationLabel ?: current.metadata?.locationLabel
+                current.copy(metadata = metadata.copy(locationLabel = mergedLocation))
+            }
+        }
 
-            val bitmap = bitmapDeferred.await()
+        // 2. Decode bitmap and immediately fire AI OCR + archive JPEG compression in parallel
+        scanJob = viewModelScope.launch {
+            val bitmap = receiptAiService.loadBitmapFromUri(appContext, uri)
             if (bitmap == null) {
                 _state.update {
                     it.copy(aiStatus = AiScanStatus.Error("Unable to read selected image. Please try another photo."))
@@ -150,27 +162,42 @@ class AddExpenseViewModel(
                 return@launch
             }
 
-            val compressDeferred = async { receiptAiService.compressReceiptForFirestore(bitmap) }
-            val aiDeferred = async { receiptAiService.analyzeReceipt(bitmap) }
+            // Compress archive image in background so it never delays OCR results
+            launch {
+                val base64 = receiptAiService.compressReceiptForFirestore(bitmap)
+                _state.update { current ->
+                    if (current.receiptUri != uri) current else current.copy(receiptBase64 = base64)
+                }
+            }
 
-            val base64 = compressDeferred.await()
-            val aiResult = aiDeferred.await()
-
+            val aiResult = receiptAiService.analyzeReceipt(bitmap)
             aiResult.onSuccess { parsed ->
                 _state.update { current ->
-                    val resolvedLocation = current.metadata?.locationLabel ?: parsed.storeLocation
-                    val resolvedDate = current.metadata?.dateLabel ?: parsed.purchaseDate ?: ""
-                    val updatedMeta = current.metadata?.copy(
-                        locationLabel = resolvedLocation,
-                        dateLabel = resolvedDate.ifBlank { current.metadata.dateLabel }
-                    )
+                    if (current.receiptUri != uri) return@update current
+                    val existingMeta = current.metadata
+                    val updatedMeta = if (existingMeta != null) {
+                        existingMeta.copy(
+                            locationLabel = existingMeta.locationLabel ?: parsed.storeLocation,
+                            dateLabel = existingMeta.dateLabel.ifBlank { parsed.purchaseDate.orEmpty() }
+                        )
+                    } else if (!parsed.purchaseDate.isNullOrBlank() || !parsed.storeLocation.isNullOrBlank()) {
+                        ReceiptMetadata(
+                            dateLabel = parsed.purchaseDate.orEmpty(),
+                            timeLabel = "",
+                            locationLabel = parsed.storeLocation,
+                            latitude = null,
+                            longitude = null,
+                            locationPermissionGranted = metadataExtractor.hasForegroundLocationPermission(appContext)
+                        )
+                    } else {
+                        null
+                    }
                     val formattedAmount = if (parsed.totalCents > 0L) {
                         String.format(Locale.US, "%.2f", parsed.totalCents / 100.0)
                     } else {
                         current.amountInput
                     }
                     current.copy(
-                        receiptBase64 = base64,
                         metadata = updatedMeta,
                         title = parsed.title.ifBlank { current.title },
                         merchant = parsed.merchant.ifBlank { current.merchant },
@@ -182,8 +209,8 @@ class AddExpenseViewModel(
                 }
             }.onFailure { err ->
                 _state.update { current ->
+                    if (current.receiptUri != uri) return@update current
                     current.copy(
-                        receiptBase64 = base64,
                         aiStatus = AiScanStatus.Error(
                             err.localizedMessage ?: "AI scan couldn't read receipt. You can enter the total manually."
                         )

@@ -39,38 +39,41 @@ class ReceiptAiService {
 
     private val receiptSchema = Schema.obj(
         properties = mapOf(
-            "merchant" to Schema.string(description = "Store, landlord, utility provider, or merchant name"),
-            "title" to Schema.string(description = "Short clean expense title for a roommate ledger"),
-            "totalAmount" to Schema.double(description = "Final grand total paid as a decimal number"),
+            "merchant" to Schema.string(description = "Store or merchant name"),
+            "title" to Schema.string(description = "Short 2-4 word expense title"),
+            "totalAmount" to Schema.double(description = "Final grand total paid"),
             "category" to Schema.enumeration(
                 values = listOf("HOUSE_RENT", "ELECTRICITY", "INTERNET", "FOOD_GROCERIES", "OTHER"),
-                description = "Best matching household expense category"
+                description = "Expense category"
             ),
             "purchaseDate" to Schema.string(
-                description = "Date printed on receipt if visible, formatted like Nov 28, 2026",
+                description = "Printed date like Nov 28, 2026",
                 nullable = true
             ),
             "storeLocation" to Schema.string(
-                description = "City, street, or branch address printed on receipt if visible",
+                description = "City or short store address if printed",
                 nullable = true
             ),
             "items" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "name" to Schema.string(description = "Item name"),
-                        "price" to Schema.double(description = "Item price as decimal number")
+                        "name" to Schema.string(description = "Short item name"),
+                        "price" to Schema.double(description = "Item price")
                     )
                 ),
-                description = "Line items listed on the receipt"
+                description = "Up to 15 main line items on receipt"
             )
         ),
-        optionalProperties = listOf("purchaseDate", "storeLocation")
+        optionalProperties = listOf("purchaseDate", "storeLocation", "items")
     )
 
+    // Ultra-fast Gemini 3.5 Flash-Lite with deterministic JSON config for low-latency receipt OCR
     private val model by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
+                temperature = 0.0f
+                maxOutputTokens = 768
                 responseMimeType = "application/json"
                 responseSchema = receiptSchema
             }
@@ -79,16 +82,17 @@ class ReceiptAiService {
 
     suspend fun analyzeReceipt(bitmap: Bitmap): Result<ParsedReceiptResult> {
         return try {
-            val scaledForAi = downscaleBitmap(bitmap, maxDimension = 1280)
-            val response = withTimeout(60_000L) {
+            val scaledForAi = withContext(Dispatchers.Default) {
+                downscaleBitmap(bitmap, maxDimension = 960)
+            }
+            val response = withTimeout(45_000L) {
                 model.generateContent(
                     content {
                         image(scaledForAi)
                         text(
-                            "Extract the store/merchant name, a short expense title, the final grand total paid, " +
-                                "the matching category (HOUSE_RENT, ELECTRICITY, INTERNET, FOOD_GROCERIES, or OTHER), " +
-                                "optional printed receipt date, optional store address/location, and purchased line items. " +
-                                "Use FOOD_GROCERIES for grocery stores, supermarkets, markets, or food purchases."
+                            "Fast receipt OCR. Return merchant, short title, grand totalAmount, " +
+                                "category (HOUSE_RENT, ELECTRICITY, INTERNET, FOOD_GROCERIES, OTHER), " +
+                                "optional purchaseDate, optional storeLocation, and up to 15 main items. Be brief."
                         )
                     }
                 )
@@ -108,7 +112,7 @@ class ReceiptAiService {
             val itemsArray = json.optJSONArray("items")
             val lineItems = buildList {
                 if (itemsArray != null) {
-                    for (i in 0 until minOf(itemsArray.length(), 40)) {
+                    for (i in 0 until minOf(itemsArray.length(), 20)) {
                         val obj = itemsArray.optJSONObject(i) ?: continue
                         val itemName = obj.optString("name", "").trim()
                         val itemPrice = obj.optDouble("price", 0.0)
@@ -133,7 +137,7 @@ class ReceiptAiService {
             )
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Receipt AI analysis timed out", e)
-            Result.failure(IllegalStateException("Receipt scan timed out after 60 seconds. You can retry or enter the total manually."))
+            Result.failure(IllegalStateException("Receipt scan timed out. You can retry or enter the total manually."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -150,10 +154,13 @@ class ReceiptAiService {
             }
             val maxSide = max(boundsOpts.outWidth, boundsOpts.outHeight)
             var sampleSize = 1
-            while (maxSide / sampleSize > 1600) {
+            while (maxSide / sampleSize > 1080) {
                 sampleSize *= 2
             }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             }
@@ -164,15 +171,15 @@ class ReceiptAiService {
     }
 
     suspend fun compressReceiptForFirestore(bitmap: Bitmap): String = withContext(Dispatchers.Default) {
-        val archiveBitmap = downscaleBitmap(bitmap, maxDimension = 760)
-        var quality = 68
+        val archiveBitmap = downscaleBitmap(bitmap, maxDimension = 720)
+        var quality = 65
         var bytes: ByteArray
         do {
             val out = ByteArrayOutputStream()
             archiveBitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
             bytes = out.toByteArray()
             quality -= 12
-        } while (bytes.size > 320_000 && quality >= 28)
+        } while (bytes.size > 280_000 && quality >= 28)
         Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 

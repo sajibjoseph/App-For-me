@@ -1,12 +1,22 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -32,7 +43,6 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Payments
@@ -62,8 +72,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,6 +97,7 @@ import com.example.ui.components.MemberAvatar
 import com.example.ui.components.categoryAccentColor
 import com.example.ui.theme.MonoAmountCompact
 import com.example.ui.theme.MonoAmountHero
+import com.example.ui.theme.MonoAmountLarge
 import com.example.ui.theme.MonoAmountMedium
 import com.example.ui.theme.RoomLedgerThemeTokens
 import com.example.viewmodel.HouseholdUiState
@@ -138,10 +154,10 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = state.household.name,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.headlineMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -151,51 +167,93 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
-                    onClick = onShareMonthlySheet,
-                    modifier = Modifier.testTag("share_sheet_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = "Share monthly sheet",
-                        tint = MaterialTheme.colorScheme.primary
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     )
+                ) {
+                    IconButton(
+                        onClick = onShareMonthlySheet,
+                        modifier = Modifier.testTag("share_sheet_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share monthly sheet",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
 
-        // Month Switcher Bar
+        // Floating Pill Month Switcher
         item {
-            LedgerCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
+            val extended = RoomLedgerThemeTokens.extended
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    IconButton(
-                        onClick = onPreviousMonth,
-                        modifier = Modifier.testTag("prev_month_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            contentDescription = "Previous month"
-                        )
-                    }
-                    Text(
-                        text = summary.monthLabel,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        modifier = Modifier.testTag("selected_month_label")
+                        .shadow(
+                            elevation = if (extended.isDark) 2.dp else 6.dp,
+                            shape = RoundedCornerShape(999.dp),
+                            ambientColor = extended.subtleShadow,
+                            spotColor = extended.subtleShadow
+                        ),
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = extended.cardBorder.copy(alpha = if (extended.isDark) 0.7f else 0.55f)
                     )
-                    IconButton(
-                        onClick = onNextMonth,
-                        modifier = Modifier.testTag("next_month_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = "Next month"
-                        )
+                        IconButton(
+                            onClick = onPreviousMonth,
+                            modifier = Modifier.testTag("prev_month_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                                contentDescription = "Previous month",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        AnimatedContent(
+                            targetState = summary.monthLabel,
+                            transitionSpec = {
+                                (fadeIn(tween(200)) + slideInVertically { it / 5 })
+                                    .togetherWith(fadeOut(tween(150)) + slideOutVertically { -it / 5 })
+                            },
+                            label = "month_label_transition"
+                        ) { label ->
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("selected_month_label")
+                            )
+                        }
+                        IconButton(
+                            onClick = onNextMonth,
+                            modifier = Modifier.testTag("next_month_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Next month",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
@@ -215,9 +273,12 @@ fun HomeScreen(
             }
         }
 
-        // 2. Emerald-Slate Total Spending Hero Card
+        // 2. Emerald-Glass Hero Card: Account Owner's Monthly Spending on Top, Total Spend Below
         item {
             NetPositionHeroCard(
+                mySpentCents = myRow?.spentCents ?: 0L,
+                myName = myRow?.name ?: state.userProfile.displayName,
+                isHomeowner = state.isHomeowner,
                 totalCents = summary.totalCents,
                 perPersonCents = summary.perPersonAverageCents,
                 myPendingCents = myRow?.thisMonthPendingCents ?: 0L,
@@ -363,17 +424,28 @@ private fun PerPersonBalanceCardsRow(
                 else -> "Settled up"
             }
 
+            val cardShape = MaterialTheme.shapes.medium
             Surface(
                 modifier = Modifier
-                    .width(172.dp)
+                    .width(176.dp)
+                    .shadow(
+                        elevation = if (extended.isDark) 2.dp else 7.dp,
+                        shape = cardShape,
+                        ambientColor = extended.subtleShadow,
+                        spotColor = extended.subtleShadow
+                    )
                     .testTag("balance_card_${row.memberId}"),
-                shape = MaterialTheme.shapes.medium,
+                shape = cardShape,
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(
                     width = if (isMe) 1.5.dp else 1.dp,
-                    color = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    color = if (isMe) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                    } else {
+                        extended.cardBorder.copy(alpha = if (extended.isDark) 0.7f else 0.5f)
+                    }
                 ),
-                tonalElevation = if (isMe) 2.dp else 1.dp
+                tonalElevation = 0.dp
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -383,7 +455,7 @@ private fun PerPersonBalanceCardsRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MemberAvatar(name = row.name, colorHex = row.avatarColorHex, size = 32.dp)
+                        MemberAvatar(name = row.name, colorHex = row.avatarColorHex, size = 34.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = row.name,
@@ -425,7 +497,7 @@ private fun PerPersonBalanceCardsRow(
 
                     Surface(
                         color = badgeBg,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -550,8 +622,18 @@ private fun GroupedMonthlyExpensesCard(
                         0f
                     }
                     val isExpanded = cat !in collapsedCategories
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (isExpanded) 180f else 0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "chevron_rotation_${cat.name}"
+                    )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier.animateContentSize(
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         // Compact clickable Category Group Header (>=48dp touch target)
                         Row(
                             modifier = Modifier
@@ -570,7 +652,7 @@ private fun GroupedMonthlyExpensesCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CategoryBadgeIcon(category = cat, size = 34.dp)
+                            CategoryBadgeIcon(category = cat, size = 36.dp)
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -616,22 +698,25 @@ private fun GroupedMonthlyExpensesCard(
                                         .height(5.dp)
                                         .clip(RoundedCornerShape(999.dp)),
                                     color = categoryAccentColor(cat),
-                                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    strokeCap = StrokeCap.Round
                                 )
                             }
                             Icon(
-                                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                imageVector = Icons.Rounded.ExpandMore,
                                 contentDescription = if (isExpanded) "Collapse ${cat.label}" else "Expand ${cat.label}",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .rotate(chevronRotation)
                             )
                         }
 
                         // Compact Expense Rows inside this category
                         AnimatedVisibility(
                             visible = isExpanded,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(tween(140))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -765,6 +850,9 @@ private fun NudgeAlertCard(
 
 @Composable
 private fun NetPositionHeroCard(
+    mySpentCents: Long,
+    myName: String,
+    isHomeowner: Boolean,
     totalCents: Long,
     perPersonCents: Long,
     myPendingCents: Long,
@@ -772,6 +860,7 @@ private fun NetPositionHeroCard(
     expenseCount: Int
 ) {
     val extended = RoomLedgerThemeTokens.extended
+    val heroShape = MaterialTheme.shapes.large
     val statusText = when {
         myPendingCents < 0L -> "You are owed ${MonthlyLedgerCalculator.formatMoney(-myPendingCents, currencySymbol)}"
         myPendingCents > 0L -> "You owe ${MonthlyLedgerCalculator.formatMoney(myPendingCents, currencySymbol)}"
@@ -779,78 +868,223 @@ private fun NetPositionHeroCard(
     }
     val statusColor = when {
         myPendingCents < 0L -> Color(0xFF6EE7B7)
-        myPendingCents > 0L -> Color(0xFFFCA5A5)
+        myPendingCents > 0L -> Color(0xFFFDA4AF)
         else -> Color(0xFFA7F3D0)
     }
+    val roleLabel = if (isHomeowner) "Owner · $myName" else myName
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
+            .shadow(
+                elevation = if (extended.isDark) 6.dp else 14.dp,
+                shape = heroShape,
+                ambientColor = extended.heroEnd.copy(alpha = 0.35f),
+                spotColor = extended.heroStart.copy(alpha = 0.30f)
+            )
+            .clip(heroShape)
             .background(
                 Brush.linearGradient(
-                    colors = listOf(extended.heroStart, extended.heroEnd)
+                    colors = listOf(extended.heroStart, extended.heroMid, extended.heroEnd)
                 )
             )
-            .padding(20.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "MONTHLY TOTAL SPENDING",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFCBD5E1)
+            .drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            extended.heroGlow.copy(alpha = 0.28f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.88f, size.height * 0.14f),
+                        radius = size.width * 0.58f
+                    ),
+                    radius = size.width * 0.58f,
+                    center = Offset(size.width * 0.88f, size.height * 0.14f)
                 )
-                Surface(
-                    color = Color.White.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(999.dp)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            extended.heroGlow.copy(alpha = 0.14f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.12f, size.height * 0.92f),
+                        radius = size.width * 0.45f
+                    ),
+                    radius = size.width * 0.45f,
+                    center = Offset(size.width * 0.12f, size.height * 0.92f)
+                )
+            }
+            .border(
+                width = 1.dp,
+                color = Color.White.copy(alpha = 0.14f),
+                shape = heroShape
+            )
+            .padding(20.dp)
+            .testTag("hero_spending_card")
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // Top Section: Account Owner's / Current User's Monthly Spending
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "$expenseCount ${if (expenseCount == 1) "entry" else "entries"}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        text = "YOUR MONTHLY SPENDING",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFFA7F3D0)
                     )
+                    Surface(
+                        color = Color.White.copy(alpha = 0.13f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Text(
+                            text = roleLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = mySpentCents,
+                    transitionSpec = {
+                        (fadeIn(tween(220)) + slideInVertically { it / 6 })
+                            .togetherWith(fadeOut(tween(140)))
+                    },
+                    label = "owner_spend_anim"
+                ) { amount ->
+                    Text(
+                        text = MonthlyLedgerCalculator.formatMoney(amount, currencySymbol),
+                        style = MonoAmountHero,
+                        color = Color.White,
+                        modifier = Modifier.testTag("hero_owner_spend_amount")
+                    )
+                }
+
+                // Luminous Net Standing Badge
+                Surface(
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(0.75.dp, statusColor.copy(alpha = 0.28f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = statusColor
+                        )
+                    }
                 }
             }
 
-            Text(
-                text = MonthlyLedgerCalculator.formatMoney(totalCents, currencySymbol),
-                style = MonoAmountHero,
-                color = Color.White
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Bottom Frosted Glass Strip: Total Household Spend -> Per Person Avg -> Entries
+            Surface(
+                color = Color.White.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
-                    Text(
-                        text = "Per Person Avg",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF94A3B8)
-                    )
-                    Text(
-                        text = MonthlyLedgerCalculator.formatMoney(perPersonCents, currencySymbol),
-                        style = MonoAmountMedium,
-                        color = Color.White
-                    )
-                }
-                Surface(
-                    color = Color.White.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = statusColor,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    Column(
+                        modifier = Modifier.weight(1.2f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Total Spend",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        AnimatedContent(
+                            targetState = totalCents,
+                            transitionSpec = { fadeIn(tween(200)).togetherWith(fadeOut(tween(140))) },
+                            label = "total_spend_anim"
+                        ) { total ->
+                            Text(
+                                text = MonthlyLedgerCalculator.formatMoney(total, currencySymbol),
+                                style = MonoAmountLarge,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("hero_total_spend_amount")
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(30.dp)
+                            .background(Color.White.copy(alpha = 0.16f))
                     )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .padding(start = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Per Person",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        Text(
+                            text = MonthlyLedgerCalculator.formatMoney(perPersonCents, currencySymbol),
+                            style = MonoAmountLarge,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(30.dp)
+                            .background(Color.White.copy(alpha = 0.16f))
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.65f)
+                            .padding(start = 12.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Entries",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        Text(
+                            text = "$expenseCount",
+                            style = MonoAmountLarge,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

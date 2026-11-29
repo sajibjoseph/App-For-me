@@ -25,9 +25,18 @@ val JetBrainsMonoFamily = FontFamily(
 val MonoAmountHero = TextStyle(
     fontFamily = JetBrainsMonoFamily,
     fontWeight = FontWeight.Bold,
-    fontSize = 30.sp,
-    lineHeight = 36.sp,
-    letterSpacing = (-0.5).sp,
+    fontSize = 36.sp,
+    lineHeight = 42.sp,
+    letterSpacing = (-1.0).sp,
+    fontFeatureSettings = "tnum"
+)
+
+val MonoAmountLarge = TextStyle(
+    fontFamily = JetBrainsMonoFamily,
+    fontWeight = FontWeight.Bold,
+    fontSize = 18.sp,
+    lineHeight = 24.sp,
+    letterSpacing = (-0.4).sp,
     fontFeatureSettings = "tnum"
 )
 
