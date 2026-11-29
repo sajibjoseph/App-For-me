@@ -51,15 +51,10 @@ class HouseholdRepository(
 
     private fun requireHomeownerUid(): String =
         auth.currentUser?.uid
-            ?: throw IllegalStateException("Homeowner must be signed in with Google for this action.")
+            ?: throw IllegalStateException("Please sign in with Google or Email to continue.")
 
-    private fun resolveActorId(actorId: String?): String {
-        val signedIn = auth.currentUser?.uid
-        if (!signedIn.isNullOrBlank()) return signedIn
-        val roommateActor = actorId?.trim().orEmpty()
-        require(roommateActor.isNotBlank()) { "Join a room with your Homeowner Code and username first." }
-        return roommateActor
-    }
+    private fun resolveActorId(@Suppress("UNUSED_PARAMETER") actorId: String?): String =
+        requireHomeownerUid()
 
     // --- HOMEOWNER USER PROFILE ---
 
@@ -115,6 +110,26 @@ class HouseholdRepository(
                 ).filterValues { it != null }
                 ref.update(update).await()
             }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearUserHouseholdId(userId: String): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireHomeownerUid()
+            check(uid == userId) { "Signed-in user mismatch." }
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "householdId" to null,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -278,85 +293,8 @@ class HouseholdRepository(
     }
 
     /**
-     * Allows a roommate to join a household using ONLY the Homeowner Code and a Username.
-     * No Google Sign-In or account registration required.
+     * Joins an existing household using a Homeowner Invite Code for a signed-in user (Google/Gmail or Email).
      */
-    suspend fun joinRoommateWithCode(rawCode: String, rawUsername: String): Result<RoommateSession> {
-        val code = rawCode.trim().uppercase().filter { it.isLetterOrDigit() }
-        val username = rawUsername.trim().take(60)
-        var path = "inviteCodes/$code"
-        return try {
-            require(code.matches(Regex("^[A-Z0-9]{6,10}$"))) {
-                "Enter a valid Homeowner Code (6–10 letters/numbers)."
-            }
-            require(username.isNotEmpty()) {
-                "Enter your username to join."
-            }
-
-            val codeSnap = db.collection("inviteCodes").document(code).get().await()
-            if (!codeSnap.exists()) {
-                return Result.failure(IllegalArgumentException("Homeowner code '$code' was not found."))
-            }
-            val householdId = codeSnap.getString("householdId")
-                ?: return Result.failure(IllegalStateException("Homeowner code is missing household ID."))
-
-            path = "households/$householdId"
-            val hhRef = db.collection("households").document(householdId)
-            val hhSnap = hhRef.get().await()
-            val household = hhSnap.toObject(Household::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                ?: return Result.failure(IllegalStateException("Household no longer exists."))
-
-            if (!household.inviteCode.equals(code, ignoreCase = true)) {
-                return Result.failure(IllegalArgumentException("Homeowner code does not match this room."))
-            }
-
-            // Match existing roommate slot by username (case-insensitive) so pre-added roommates seamlessly claim their ledger row
-            val existingMatch = household.members.entries.firstOrNull { (_, profile) ->
-                profile.name.trim().equals(username, ignoreCase = true)
-            }
-
-            val resolvedMemberId: String
-            val resolvedName: String
-            if (existingMatch != null) {
-                resolvedMemberId = existingMatch.key
-                resolvedName = existingMatch.value.name.ifBlank { username }
-            } else {
-                require(household.members.size < 16) { "This household has reached its roommate limit." }
-                val palette = listOf("#0284C7", "#7C3AED", "#D97706", "#0D9488", "#DC2626", "#059669")
-                val slotId = "rm_${UUID.randomUUID().toString().replace("-", "").take(10)}"
-                val color = palette[household.members.size % palette.size]
-                hhRef.update(
-                    mapOf(
-                        "members.$slotId" to mapOf(
-                            "name" to username,
-                            "avatarColorHex" to color,
-                            "openingBalanceCents" to 0L,
-                            "linkedUid" to ""
-                        ),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-                resolvedMemberId = slotId
-                resolvedName = username
-            }
-
-            Result.success(
-                RoommateSession(
-                    householdId = householdId,
-                    homeownerCode = code,
-                    memberId = resolvedMemberId,
-                    username = resolvedName,
-                    notificationsEnabled = true
-                )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
     suspend fun joinHouseholdByCode(rawCode: String, joinerName: String): Result<String> {
         val code = rawCode.trim().uppercase().filter { it.isLetterOrDigit() }
         var path = "inviteCodes/$code"
@@ -375,14 +313,25 @@ class HouseholdRepository(
 
             path = "households/$householdId"
             val hhRef = db.collection("households").document(householdId)
-            val memberProfile = mapOf(
-                "name" to joinerName.trim().ifBlank { "Roommate" }.take(60),
-                "avatarColorHex" to "#0284C7",
-                "openingBalanceCents" to 0L,
-                "linkedUid" to uid
-            )
+            val hhSnap = hhRef.get().await()
+            if (!hhSnap.exists()) {
+                return Result.failure(IllegalStateException("This household no longer exists."))
+            }
+            val existingUids = (hhSnap.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+            val existingMembers = (hhSnap.get("members") as? Map<*, *>) ?: emptyMap<Any, Any>()
 
-            try {
+            if (uid !in existingUids) {
+                require(existingUids.size < 12 && existingMembers.size < 16) {
+                    "This household has reached its roommate limit."
+                }
+                val palette = listOf("#0284C7", "#7C3AED", "#D97706", "#0D9488", "#DC2626", "#059669")
+                val color = palette[existingMembers.size % palette.size]
+                val memberProfile = mapOf(
+                    "name" to joinerName.trim().ifBlank { "Roommate" }.take(60),
+                    "avatarColorHex" to color,
+                    "openingBalanceCents" to 0L,
+                    "linkedUid" to uid
+                )
                 hhRef.update(
                     mapOf(
                         "memberUids" to FieldValue.arrayUnion(uid),
@@ -390,10 +339,6 @@ class HouseholdRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
-            } catch (joinEx: Exception) {
-                val checkSnap = hhRef.get().await()
-                val existingUids = (checkSnap.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
-                if (uid !in existingUids) throw joinEx
             }
 
             db.collection("users").document(uid).update(
@@ -512,42 +457,29 @@ class HouseholdRepository(
 
     suspend fun leaveHouseholdPermanently(
         household: Household,
-        memberId: String,
-        isHomeownerSession: Boolean
+        @Suppress("UNUSED_PARAMETER") memberId: String,
+        @Suppress("UNUSED_PARAMETER") isHomeownerSession: Boolean
     ): Result<Unit> {
         val path = "households/${household.id}"
         return try {
+            val uid = requireHomeownerUid()
             val hhRef = db.collection("households").document(household.id)
-            if (!isHomeownerSession) {
-                require(memberId.isNotBlank()) { "Invalid roommate session." }
-                require(memberId != household.createdByUid) { "Homeowner must delete the house instead." }
-                if (memberId !in household.members) {
-                    return Result.success(Unit)
+            val userRef = db.collection("users").document(uid)
+            val batch = db.batch()
+            if (uid == household.createdByUid) {
+                if (household.inviteCode.isNotBlank()) {
+                    batch.delete(db.collection("inviteCodes").document(household.inviteCode))
                 }
-                hhRef.update(
+                batch.delete(hhRef)
+                batch.update(
+                    userRef,
                     mapOf(
-                        "members.$memberId" to FieldValue.delete(),
+                        "householdId" to null,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
-                Result.success(Unit)
+                )
             } else {
-                val uid = requireHomeownerUid()
-                val userRef = db.collection("users").document(uid)
-                val batch = db.batch()
-                if (uid == household.createdByUid) {
-                    if (household.inviteCode.isNotBlank()) {
-                        batch.delete(db.collection("inviteCodes").document(household.inviteCode))
-                    }
-                    batch.delete(hhRef)
-                    batch.update(
-                        userRef,
-                        mapOf(
-                            "householdId" to null,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
-                } else {
+                if (uid in household.memberUids || uid in household.members) {
                     batch.update(
                         hhRef,
                         mapOf(
@@ -556,17 +488,17 @@ class HouseholdRepository(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
-                    batch.update(
-                        userRef,
-                        mapOf(
-                            "householdId" to null,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
                 }
-                batch.commit().await()
-                Result.success(Unit)
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "householdId" to null,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
             }
+            batch.commit().await()
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -647,9 +579,9 @@ class HouseholdRepository(
     ): Result<Unit> {
         val path = "households/${household.id}"
         return try {
-            resolveActorId(actorId)
-            val isHomeowner = auth.currentUser != null
-            require(isHomeowner || household.allowRoommatesRentSplit) {
+            val uid = resolveActorId(actorId)
+            val isHouseOwner = uid == household.createdByUid
+            require(isHouseOwner || household.allowRoommatesRentSplit) {
                 "Only the homeowner can change the Rent + Electricity rule."
             }
             require(fixedRentCents in 1L..100_000_000L) {
@@ -662,7 +594,7 @@ class HouseholdRepository(
                 "fixedRentCents" to fixedRentCents,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (isHomeowner && allowRoommatesRentSplit != null) {
+            if (isHouseOwner && allowRoommatesRentSplit != null) {
                 hhUpdates["allowRoommatesRentSplit"] = allowRoommatesRentSplit
             }
 
@@ -725,14 +657,9 @@ class HouseholdRepository(
                 throw error
             }
 
-    fun observeExpenses(householdId: String, currentUid: String?, accessCode: String?): Flow<List<Expense>> {
+    fun observeExpenses(householdId: String, @Suppress("UNUSED_PARAMETER") currentUid: String? = null, @Suppress("UNUSED_PARAMETER") accessCode: String? = null): Flow<List<Expense>> {
         val collection = db.collection("households").document(householdId).collection("expenses")
-        val query = if (!currentUid.isNullOrBlank()) {
-            collection.whereArrayContains("memberUids", currentUid)
-        } else {
-            collection.whereEqualTo("accessCode", requireNotNull(accessCode))
-        }
-        return query.snapshots()
+        return collection.snapshots()
             .map { snap -> snap.toObjects(Expense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { error ->
                 val unwrapped = unwrapFirestoreError(error) ?: throw error
@@ -741,14 +668,9 @@ class HouseholdRepository(
             }
     }
 
-    fun observeSettlements(householdId: String, currentUid: String?, accessCode: String?): Flow<List<Settlement>> {
+    fun observeSettlements(householdId: String, @Suppress("UNUSED_PARAMETER") currentUid: String? = null, @Suppress("UNUSED_PARAMETER") accessCode: String? = null): Flow<List<Settlement>> {
         val collection = db.collection("households").document(householdId).collection("settlements")
-        val query = if (!currentUid.isNullOrBlank()) {
-            collection.whereArrayContains("memberUids", currentUid)
-        } else {
-            collection.whereEqualTo("accessCode", requireNotNull(accessCode))
-        }
-        return query.snapshots()
+        return collection.snapshots()
             .map { snap -> snap.toObjects(Settlement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { error ->
                 val unwrapped = unwrapFirestoreError(error) ?: throw error
@@ -757,14 +679,9 @@ class HouseholdRepository(
             }
     }
 
-    fun observeRecurringBills(householdId: String, currentUid: String?, accessCode: String?): Flow<List<RecurringBill>> {
+    fun observeRecurringBills(householdId: String, @Suppress("UNUSED_PARAMETER") currentUid: String? = null, @Suppress("UNUSED_PARAMETER") accessCode: String? = null): Flow<List<RecurringBill>> {
         val collection = db.collection("households").document(householdId).collection("recurringBills")
-        val query = if (!currentUid.isNullOrBlank()) {
-            collection.whereArrayContains("memberUids", currentUid)
-        } else {
-            collection.whereEqualTo("accessCode", requireNotNull(accessCode))
-        }
-        return query.snapshots()
+        return collection.snapshots()
             .map { snap -> snap.toObjects(RecurringBill::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { error ->
                 val unwrapped = unwrapFirestoreError(error) ?: throw error
@@ -773,14 +690,9 @@ class HouseholdRepository(
             }
     }
 
-    fun observePaymentNudges(householdId: String, currentUid: String?, accessCode: String?): Flow<List<PaymentNudge>> {
+    fun observePaymentNudges(householdId: String, @Suppress("UNUSED_PARAMETER") currentUid: String? = null, @Suppress("UNUSED_PARAMETER") accessCode: String? = null): Flow<List<PaymentNudge>> {
         val collection = db.collection("households").document(householdId).collection("paymentNudges")
-        val query = if (!currentUid.isNullOrBlank()) {
-            collection.whereArrayContains("memberUids", currentUid)
-        } else {
-            collection.whereEqualTo("accessCode", requireNotNull(accessCode))
-        }
-        return query.snapshots()
+        return collection.snapshots()
             .map { snap -> snap.toObjects(PaymentNudge::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
             .catch { error ->
                 val unwrapped = unwrapFirestoreError(error) ?: throw error

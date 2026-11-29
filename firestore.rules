@@ -53,6 +53,7 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/households/$(householdId));
     }
 
+    // Strictly authenticated household membership verification
     function isHouseholdMember(householdId) {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/households/$(householdId)) &&
@@ -65,50 +66,16 @@ service cloud.firestore {
              householdDoc(householdId).data.inviteCode == code;
     }
 
-    function isRegisteredRoommateActor(householdId, actorId) {
-      return isValidId(actorId) &&
-             exists(/databases/$(database)/documents/households/$(householdId)) &&
-             actorId in householdDoc(householdId).data.members;
-    }
-
-    function canReadSubcollectionDoc(householdId, docData) {
-      return (isSignedIn() && request.auth.uid in docData.memberUids && isHouseholdMember(householdId)) ||
-             (request.auth == null && ('accessCode' in docData) && hasValidAccessCode(householdId, docData.accessCode));
-    }
-
-    function canListSubcollectionDoc(householdId, docData) {
-      return (isSignedIn() && request.auth.uid in docData.memberUids) ||
-             (request.auth == null && hasValidAccessCode(householdId, docData.accessCode));
-    }
-
     function canCreateSubcollectionDoc(householdId, docData, actorField) {
-      return hasValidAccessCode(householdId, docData.accessCode) && (
-        (
-          isSignedIn() &&
-          docData[actorField] == request.auth.uid &&
-          request.auth.uid in docData.memberUids &&
-          isHouseholdMember(householdId)
-        ) || (
-          request.auth == null &&
-          isRegisteredRoommateActor(householdId, docData[actorField]) &&
-          docData.memberUids == householdDoc(householdId).data.memberUids
-        )
-      );
+      return isHouseholdMember(householdId) &&
+             hasValidAccessCode(householdId, docData.accessCode) &&
+             docData[actorField] == request.auth.uid &&
+             request.auth.uid in docData.memberUids;
     }
 
-    function canModifySubcollectionDoc(householdId, oldData, newData) {
-      return (
-        isSignedIn() &&
-        request.auth.uid in oldData.memberUids &&
-        request.auth.uid in newData.memberUids &&
-        isHouseholdMember(householdId)
-      ) || (
-        request.auth == null &&
-        ('accessCode' in oldData) &&
-        hasValidAccessCode(householdId, oldData.accessCode) &&
-        newData.accessCode == oldData.accessCode &&
-        newData.memberUids == oldData.memberUids
-      );
+    function canModifySubcollectionDoc(householdId, newData) {
+      return isHouseholdMember(householdId) &&
+             hasValidAccessCode(householdId, newData.accessCode);
     }
 
     // --- ENTITY VALIDATION HELPERS ---
@@ -217,7 +184,7 @@ service cloud.firestore {
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
     }
 
-    // --- 1. HOMEOWNER USER PROFILES (Strictly Owner-Only PII Isolation) ---
+    // --- 1. USER PROFILES (Strictly Authenticated Owner-Only PII Isolation) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
       allow list: if isSignedIn() && request.auth.uid == userId;
@@ -244,9 +211,9 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
-    // --- 2. HOMEOWNER CODES (Exact-Code Get Only, Never Listable) ---
+    // --- 2. HOMEOWNER INVITE CODES (Authenticated Exact-Code Get Only, Never Listable) ---
     match /inviteCodes/{code} {
-      allow get: if isValidInviteCode(code);
+      allow get: if isSignedIn() && isValidInviteCode(code);
       allow list: if false;
 
       allow create: if isSignedIn() &&
@@ -262,16 +229,17 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidInviteCode(code) && existing().createdByUid == request.auth.uid;
     }
 
-    // --- 3. HOUSEHOLDS ---
+    // --- 3. HOUSEHOLDS (Strictly Authenticated Access Only) ---
     match /households/{householdId} {
-      // Homeowner reads via auth; roommates read only via exact unguessable householdId resolved from inviteCodes/{code}
-      allow get: if isValidId(householdId) && (
-        (isSignedIn() && request.auth.uid in existing().memberUids) ||
-        (request.auth == null && isValidInviteCode(existing().inviteCode))
+      allow get: if isSignedIn() && isValidId(householdId) && (
+        request.auth.uid in existing().memberUids ||
+        (
+          isValidInviteCode(existing().inviteCode) &&
+          exists(/databases/$(database)/documents/inviteCodes/$(existing().inviteCode))
+        )
       );
       allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
 
-      // Strictly homeowner-only household creation
       allow create: if isSignedIn() &&
                        isValidId(householdId) &&
                        incoming().keys().hasAll(['name', 'inviteCode', 'currencySymbol', 'memberUids', 'members', 'createdByUid', 'createdAt', 'updatedAt']) &&
@@ -282,79 +250,64 @@ service cloud.firestore {
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
 
-      allow update: if isValidId(householdId) &&
+      allow update: if isSignedIn() &&
+                       isValidId(householdId) &&
                        isValidHousehold(incoming()) &&
                        incoming().createdByUid == existing().createdByUid &&
                        incoming().inviteCode == existing().inviteCode &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
-                         // Action 1: Signed-in homeowner edits household settings or roommate roster
+                         // Action 1: Homeowner edits household settings, roster, or rules
                          (
-                           isSignedIn() &&
+                           request.auth.uid == existing().createdByUid &&
                            request.auth.uid in existing().memberUids &&
                            request.auth.uid in incoming().memberUids &&
                            existing().createdByUid in incoming().members &&
                            incoming().memberUids == existing().memberUids &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currencySymbol', 'members', 'rentIncludesElectricity', 'fixedRentCents', 'allowRoommatesRentSplit', 'updatedAt'])
                          ) ||
-                         // Action 2: Roommate joins via Homeowner Code + Username (strictly additive: adds 1 new roommate slot)
+                         // Action 2: Signed-in user joins household via Homeowner Invite Code
                          (
-                           request.auth == null &&
-                           incoming().memberUids == existing().memberUids &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt']) &&
-                           existing().members.size() < 16 &&
-                           incoming().members.size() == existing().members.size() + 1 &&
-                           incoming().members.keys().hasAll(existing().members.keys()) &&
-                           incoming().members.diff(existing().members).affectedKeys().size() == 1
-                         ) ||
-                         // Action 3: Signed-in user joins via invite code
-                         (
-                           isSignedIn() &&
                            !(request.auth.uid in existing().memberUids) &&
                            existing().memberUids.size() < 12 &&
+                           existing().members.size() < 16 &&
                            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
                            incoming().memberUids.hasAll(existing().memberUids) &&
                            request.auth.uid in incoming().memberUids &&
+                           request.auth.uid in incoming().members &&
+                           incoming().members[request.auth.uid].linkedUid == request.auth.uid &&
+                           incoming().members.size() == existing().members.size() + 1 &&
+                           incoming().members.keys().hasAll(existing().members.keys()) &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt']) &&
-                           incoming().members.diff(existing().members).affectedKeys().size() == 1
+                           incoming().members.diff(existing().members).affectedKeys().hasOnly([request.auth.uid])
                          ) ||
-                         // Action 4: Roommate updates Rent + Electricity split rule when allowed by homeowner
+                         // Action 3: Signed-in roommate updates Rent + Electricity split rule when allowed by homeowner
                          (
-                           request.auth == null &&
+                           request.auth.uid in existing().memberUids &&
+                           request.auth.uid != existing().createdByUid &&
                            (!('allowRoommatesRentSplit' in existing()) || existing().allowRoommatesRentSplit == true) &&
                            incoming().memberUids == existing().memberUids &&
                            incoming().members == existing().members &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['rentIncludesElectricity', 'fixedRentCents', 'updatedAt'])
                          ) ||
-                         // Action 5: Homeowner permanently kicks a non-owner roommate (including linked UID if any)
+                         // Action 4: Homeowner permanently kicks a non-owner roommate
                          (
-                           isSignedIn() &&
                            request.auth.uid == existing().createdByUid &&
+                           request.auth.uid in existing().memberUids &&
                            existing().createdByUid in incoming().memberUids &&
                            existing().createdByUid in incoming().members &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt']) &&
                            existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() >= existing().memberUids.size() - 1 &&
+                           incoming().memberUids.size() <= existing().memberUids.size() &&
                            existing().members.size() > 1 &&
                            incoming().members.size() == existing().members.size() - 1 &&
                            existing().members.keys().hasAll(incoming().members.keys()) &&
                            incoming().members.diff(existing().members).affectedKeys().size() == 1 &&
                            incoming().members.diff(existing().members).removedKeys().size() == 1
                          ) ||
-                         // Action 6: Roommate permanently leaves household (strictly subtractive: removes 1 non-owner slot)
+                         // Action 5: Signed-in non-owner roommate permanently leaves household
                          (
-                           request.auth == null &&
-                           incoming().memberUids == existing().memberUids &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt']) &&
-                           existing().members.size() > 1 &&
-                           incoming().members.size() == existing().members.size() - 1 &&
-                           existing().members.keys().hasAll(incoming().members.keys()) &&
-                           existing().createdByUid in incoming().members &&
-                           incoming().members.diff(existing().members).affectedKeys().size() == 1 &&
-                           incoming().members.diff(existing().members).removedKeys().size() == 1
-                         ) ||
-                         // Action 7: Signed-in non-owner member permanently leaves household
-                         (
-                           isSignedIn() &&
                            request.auth.uid != existing().createdByUid &&
                            request.auth.uid in existing().memberUids &&
                            !(request.auth.uid in incoming().memberUids) &&
@@ -376,11 +329,8 @@ service cloud.firestore {
 
       // --- 3A. EXPENSES SUBCOLLECTION ---
       match /expenses/{expenseId} {
-        allow get: if isValidId(householdId) && isValidId(expenseId) && (
-          (resource == null && isHouseholdMember(householdId)) ||
-          (resource != null && canReadSubcollectionDoc(householdId, existing()))
-        );
-        allow list: if canListSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(expenseId) && isHouseholdMember(householdId);
+        allow list: if isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isValidId(householdId) &&
                          isValidId(expenseId) &&
@@ -397,23 +347,20 @@ service cloud.firestore {
                          incoming().createdByUid == existing().createdByUid &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         canModifySubcollectionDoc(householdId, existing(), incoming()) && (
+                         canModifySubcollectionDoc(householdId, incoming()) && (
                            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'merchant', 'category', 'monthKey', 'totalCents', 'paidByMemberId', 'splitType', 'splits', 'note', 'lineItems', 'hasReceipt', 'receiptDateLabel', 'receiptTimeLabel', 'receiptLocationLabel', 'receiptLatitude', 'receiptLongitude', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['accessCode', 'updatedAt'])
                          );
 
-        allow delete: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+        allow delete: if isValidId(householdId) && isValidId(expenseId) && isHouseholdMember(householdId);
       }
 
       // --- 3B. RECEIPT IMAGES SUBCOLLECTION ---
       match /receipts/{expenseId} {
-        allow get: if isValidId(householdId) && isValidId(expenseId) && (
-          (resource == null && isHouseholdMember(householdId)) ||
-          (resource != null && canReadSubcollectionDoc(householdId, existing()))
-        );
-        allow list: if canListSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(expenseId) && isHouseholdMember(householdId);
+        allow list: if isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isValidId(householdId) &&
                          isValidId(expenseId) &&
@@ -428,19 +375,16 @@ service cloud.firestore {
                          isValidReceiptImage(incoming(), expenseId) &&
                          incoming().uploadedByUid == existing().uploadedByUid &&
                          incoming().createdAt == existing().createdAt &&
-                         canModifySubcollectionDoc(householdId, existing(), incoming()) &&
+                         canModifySubcollectionDoc(householdId, incoming()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode']);
 
-        allow delete: if isValidId(householdId) && isValidId(expenseId) && canReadSubcollectionDoc(householdId, existing());
+        allow delete: if isValidId(householdId) && isValidId(expenseId) && isHouseholdMember(householdId);
       }
 
       // --- 3C. SETTLEMENTS SUBCOLLECTION ---
       match /settlements/{settlementId} {
-        allow get: if isValidId(householdId) && isValidId(settlementId) && (
-          (resource == null && isHouseholdMember(householdId)) ||
-          (resource != null && canReadSubcollectionDoc(householdId, existing()))
-        );
-        allow list: if canListSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(settlementId) && isHouseholdMember(householdId);
+        allow list: if isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isValidId(householdId) &&
                          isValidId(settlementId) &&
@@ -455,19 +399,16 @@ service cloud.firestore {
                          isValidSettlement(incoming()) &&
                          incoming().recordedByUid == existing().recordedByUid &&
                          incoming().createdAt == existing().createdAt &&
-                         canModifySubcollectionDoc(householdId, existing(), incoming()) &&
+                         canModifySubcollectionDoc(householdId, incoming()) &&
                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode']);
 
-        allow delete: if isValidId(householdId) && isValidId(settlementId) && canReadSubcollectionDoc(householdId, existing());
+        allow delete: if isValidId(householdId) && isValidId(settlementId) && isHouseholdMember(householdId);
       }
 
       // --- 3D. RECURRING BILLS SUBCOLLECTION ---
       match /recurringBills/{billId} {
-        allow get: if isValidId(householdId) && isValidId(billId) && (
-          (resource == null && isHouseholdMember(householdId)) ||
-          (resource != null && canReadSubcollectionDoc(householdId, existing()))
-        );
-        allow list: if canListSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(billId) && isHouseholdMember(householdId);
+        allow list: if isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isValidId(householdId) &&
                          isValidId(billId) &&
@@ -484,23 +425,20 @@ service cloud.firestore {
                          incoming().createdByUid == existing().createdByUid &&
                          incoming().createdAt == existing().createdAt &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         canModifySubcollectionDoc(householdId, existing(), incoming()) && (
+                         canModifySubcollectionDoc(householdId, incoming()) && (
                            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'amountCents', 'frequency', 'dueDayOfMonth', 'paidByMemberId', 'splitType', 'splits', 'autoPost', 'active', 'lastPostedPeriodKey', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['accessCode', 'updatedAt'])
                          );
 
-        allow delete: if isValidId(householdId) && isValidId(billId) && canReadSubcollectionDoc(householdId, existing());
+        allow delete: if isValidId(householdId) && isValidId(billId) && isHouseholdMember(householdId);
       }
 
       // --- 3E. PAYMENT NUDGES SUBCOLLECTION ---
       match /paymentNudges/{nudgeId} {
-        allow get: if isValidId(householdId) && isValidId(nudgeId) && (
-          (resource == null && isHouseholdMember(householdId)) ||
-          (resource != null && canReadSubcollectionDoc(householdId, existing()))
-        );
-        allow list: if canListSubcollectionDoc(householdId, existing());
+        allow get: if isValidId(householdId) && isValidId(nudgeId) && isHouseholdMember(householdId);
+        allow list: if isValidId(householdId) && isHouseholdMember(householdId);
 
         allow create: if isValidId(householdId) &&
                          isValidId(nudgeId) &&
@@ -516,7 +454,7 @@ service cloud.firestore {
                          isValidPaymentNudge(incoming()) &&
                          incoming().createdByUid == existing().createdByUid &&
                          incoming().createdAt == existing().createdAt &&
-                         canModifySubcollectionDoc(householdId, existing(), incoming()) && (
+                         canModifySubcollectionDoc(householdId, incoming()) && (
                            (
                              existing().acknowledged == false &&
                              incoming().acknowledged == true &&
@@ -525,7 +463,7 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'accessCode'])
                          );
 
-        allow delete: if isValidId(householdId) && isValidId(nudgeId) && canReadSubcollectionDoc(householdId, existing());
+        allow delete: if isValidId(householdId) && isValidId(nudgeId) && isHouseholdMember(householdId);
       }
     }
   }

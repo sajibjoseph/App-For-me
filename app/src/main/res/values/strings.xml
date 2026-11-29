@@ -8,9 +8,9 @@
     <string name="nav_room">Room</string>
 
     <!-- Auth & Onboarding -->
-    <string name="auth_headline">Split rent, groceries, and bills without spreadsheet headaches</string>
-    <string name="auth_subtitle">Roommates join instantly with a Homeowner Code and username—only the homeowner needs to sign in.</string>
-    <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_headline">Split rent, groceries, and bills securely with your roommates</string>
+    <string name="auth_subtitle">Sign in with your Google (Gmail) or Email account to protect your household expenses, receipts, and settlements.</string>
+    <string name="auth_sign_in_google">Continue with Google (Gmail)</string>
     <string name="auth_sign_in_email">Sign in with Email</string>
     <string name="auth_create_account">Create Account</string>
     <string name="auth_email_label">Email Address</string>

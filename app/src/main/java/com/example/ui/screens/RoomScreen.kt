@@ -29,11 +29,13 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +95,7 @@ fun RoomScreen(
     onCopiedCode: () -> Unit,
     onCopiedWebLink: () -> Unit,
     onOpenWebApp: (String) -> Unit,
+    onSendPasswordReset: () -> Unit,
     onExitSession: () -> Unit,
     onLeaveHousePermanently: () -> Unit
 ) {
@@ -187,7 +190,7 @@ fun RoomScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Share this code with your roommates. They just enter this code and their username—no sign-up needed.",
+                        text = "Share this code with your roommates. They sign in with Google (Gmail) or Email and enter this code to join securely.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -426,30 +429,77 @@ fun RoomScreen(
             }
         }
 
-        // Session & Sign Out / Leave Room
+        // Account & Security Card
         item {
             LedgerCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = if (state.isHomeowner) {
-                            "Homeowner · ${state.userProfile.displayName}"
-                        } else {
-                            "Roommate · ${state.userProfile.displayName}"
-                        },
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Text(
-                        text = if (state.isHomeowner) {
-                            state.userProfile.email.ifBlank { "Signed in with Google" }
-                        } else {
-                            "Joined with Homeowner Code ${state.household.inviteCode} (no account required)"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = RoomLedgerThemeTokens.extended.positive,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Account & Security",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = state.authProviderLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (state.isHouseOwner) {
+                                "Homeowner · ${state.userProfile.displayName}"
+                            } else {
+                                "Roommate · ${state.userProfile.displayName}"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = state.userProfile.email.ifBlank { "Verified Firebase Auth account" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (state.isEmailPasswordAccount && state.userProfile.email.isNotBlank()) {
+                        FilledTonalButton(
+                            onClick = onSendPasswordReset,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("room_password_reset_button")
+                        ) {
+                            Icon(Icons.Rounded.LockReset, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Send Password Reset Email")
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = onExitSession,
                         modifier = Modifier
@@ -459,7 +509,7 @@ fun RoomScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (state.isHomeowner) "Sign Out" else "Switch Room / Log Out")
+                        Text("Sign Out")
                     }
                     OutlinedButton(
                         onClick = { showPermanentLeaveDialog = true },

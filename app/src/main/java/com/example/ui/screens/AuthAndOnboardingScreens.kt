@@ -8,28 +8,37 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AddHome
 import androidx.compose.material.icons.rounded.Email
-import androidx.compose.material.icons.rounded.HomeWork
+import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -37,11 +46,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,9 +69,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -80,13 +87,10 @@ import com.example.ui.components.LedgerCard
 import com.example.ui.components.ledgerChoiceChipBorder
 import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountMedium
-import com.example.ui.theme.Obsidian950
 import com.example.ui.theme.RoomLedgerThemeTokens
-import kotlinx.coroutines.launch
 
 @Composable
 fun AuthScreen(
-    onJoinRoommateWithCode: suspend (code: String, username: String) -> Result<Unit>,
     onOpenEmailSignIn: () -> Unit,
     onAuthSuccess: () -> Unit
 ) {
@@ -94,19 +98,21 @@ fun AuthScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var homeownerCode by remember { mutableStateOf("") }
-    var username by remember { mutableStateOf("") }
-    var isJoiningCode by remember { mutableStateOf(false) }
-    var isSigningInGoogle by remember { mutableStateOf(false) }
+    var isGoogleLoading by remember { mutableStateOf(false) }
+    var isAutoSigningIn by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    val anyAuthBusy = isJoiningCode || isSigningInGoogle
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = { },
+            onAuthSuccess = {
+                isAutoSigningIn = false
+                onAuthSuccess()
+            },
+            onUnauthenticated = {
+                isAutoSigningIn = false
+            },
             scope = scope
         )
     }
@@ -115,109 +121,149 @@ fun AuthScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.Center
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Brand header
+            // Brand Header
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.ReceiptLong,
-                        contentDescription = "RoomLedger logo",
+                        imageVector = Icons.Rounded.Home,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                 }
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Column {
+                    Text(
+                        text = "RoomLedger",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Secure Shared Monthly Household Ledger",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            // Sleek monochrome obsidian-silver hero illustration
+            // Hero Artwork Banner
+            val bannerGradient = Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFF0B1220).copy(alpha = 0.25f),
+                    Color(0xFF0B1220).copy(alpha = 0.90f)
+                )
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(156.dp)
+                    .height(178.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .border(
                         width = 1.dp,
-                        color = RoomLedgerThemeTokens.extended.cardBorder.copy(alpha = 0.8f),
+                        color = MaterialTheme.colorScheme.outlineVariant,
                         shape = RoundedCornerShape(22.dp)
                     )
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.img_onboarding_hero_mono),
-                    contentDescription = "RoomLedger shared household finance illustration",
+                    painter = painterResource(id = R.drawable.img_onboarding_hero),
+                    contentDescription = "Shared roommate expenses illustration",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Obsidian950.copy(alpha = 0.76f))
-                            )
-                        )
-                )
-                Surface(
-                    color = Color.White.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(14.dp)
+                        .background(bannerGradient)
+                        .padding(18.dp),
+                    contentAlignment = Alignment.BottomStart
                 ) {
-                    Text(
-                        text = "No Sign-Up Needed for Roommates",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = Color(0xFF86EFAC),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Verified Account Security",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Track rent, electricity & groceries with Gmail sign-in",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                    }
                 }
             }
 
-            Text(
-                text = stringResource(R.string.auth_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (isAutoSigningIn) {
+                LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Checking your Google account...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
 
-            if (errorMessage != null) {
+            errorMessage?.let { msg ->
                 Surface(
-                    color = RoomLedgerThemeTokens.extended.negativeContainer,
-                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = errorMessage!!,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = RoomLedgerThemeTokens.extended.negative,
-                        modifier = Modifier.padding(12.dp)
+                        text = msg,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(14.dp)
                     )
                 }
             }
 
-            // 1. Primary Card: Roommate Join with Homeowner Code + Username (Zero Signup)
+            // Primary Security Card: Google (Gmail) + Email Sign-In Required for Everyone
             LedgerCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -225,180 +271,98 @@ fun AuthScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.auth_join_roommate_title),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "Sign in to Continue",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "Required for both homeowners and roommates",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
 
-                    OutlinedTextField(
-                        value = homeownerCode,
-                        onValueChange = {
-                            errorMessage = null
-                            homeownerCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(10)
-                        },
-                        label = { Text(stringResource(R.string.auth_homeowner_code_label)) },
-                        placeholder = { Text("e.g., K7M9P4X2") },
-                        textStyle = MonoAmountMedium,
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("homeowner_code_input")
-                    )
-
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = {
-                            errorMessage = null
-                            username = it.take(60)
-                        },
-                        label = { Text(stringResource(R.string.auth_username_label)) },
-                        placeholder = { Text("e.g., Alif or Moudud") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Person, contentDescription = null)
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("roommate_username_input")
+                    Text(
+                        text = "Sign in with your Google (Gmail) or Email account to keep your household expenses, receipt photos, and Zelle settlements protected.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Button(
                         onClick = {
                             errorMessage = null
-                            isJoiningCode = true
-                            scope.launch {
-                                val res = onJoinRoommateWithCode(homeownerCode, username)
-                                isJoiningCode = false
-                                res.onFailure { err ->
-                                    errorMessage = err.localizedMessage ?: "Could not join room. Check your Homeowner Code."
-                                }
-                            }
-                        },
-                        enabled = !anyAuthBusy && homeownerCode.length >= 6 && username.trim().isNotEmpty(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("join_with_code_button"),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        if (isJoiningCode) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.auth_enter_room_button),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Divider between Roommate Join & Homeowner Sign-In
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                HorizontalDivider(modifier = Modifier.weight(1f))
-                Text(
-                    text = "HOMEOWNER",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider(modifier = Modifier.weight(1f))
-            }
-
-            // 2. Homeowner Sign-In Section (Only Homeowner Signs Up / Signs In)
-            LedgerCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.HomeWork,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Are you the Homeowner?",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            errorMessage = null
-                            isSigningInGoogle = true
+                            isGoogleLoading = true
                             onGoogleSignInClicked(
                                 context = context,
                                 credentialManager = credentialManager,
                                 onAuthSuccess = {
-                                    isSigningInGoogle = false
+                                    isGoogleLoading = false
                                     onAuthSuccess()
                                 },
-                                onAuthError = { msg ->
-                                    isSigningInGoogle = false
-                                    errorMessage = msg
+                                onAuthError = { err ->
+                                    isGoogleLoading = false
+                                    errorMessage = err
                                 },
                                 scope = scope,
                                 onAuthCancelled = {
-                                    isSigningInGoogle = false
+                                    isGoogleLoading = false
+                                    errorMessage = "Google Sign-In was cancelled. Select a Gmail account to continue."
                                 }
                             )
                         },
-                        enabled = !anyAuthBusy,
+                        enabled = !isGoogleLoading,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("google_sign_in_button"),
-                        shape = MaterialTheme.shapes.medium,
-                        border = BorderStroke(1.25.dp, MaterialTheme.colorScheme.outline),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        )
+                            .height(54.dp)
+                            .testTag("google_sign_in_button")
                     ) {
-                        if (isSigningInGoogle) {
+                        if (isGoogleLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = stringResource(R.string.auth_sign_in_google),
-                                style = MaterialTheme.typography.labelLarge
+                                text = "Continue with Google (Gmail)",
+                                style = MaterialTheme.typography.titleSmall
                             )
                         }
                     }
 
                     FilledTonalButton(
                         onClick = onOpenEmailSignIn,
-                        enabled = !anyAuthBusy,
+                        enabled = !isGoogleLoading,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("open_email_auth_button"),
-                        shape = MaterialTheme.shapes.medium
+                            .height(50.dp)
+                            .testTag("open_email_auth_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Email,
@@ -406,15 +370,36 @@ fun AuthScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.auth_sign_in_email),
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Text("Sign in with Email")
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            // Security Guarantee Strip
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = RoomLedgerThemeTokens.extended.positive,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Joining a roommate's house? Sign in with Gmail or Email first, then enter your Homeowner Code on the next screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     }
 }
@@ -424,25 +409,24 @@ fun EmailAuthScreen(
     onBack: () -> Unit,
     onAuthSuccess: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+
     val scope = rememberCoroutineScope()
-    var isCreatingEmailAccount by remember { mutableStateOf(false) }
-    var emailDisplayName by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
+    var isCreateAccount by remember { mutableStateOf(false) }
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    var isEmailAuthBusy by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
-
-    BackHandler(enabled = !isEmailAuthBusy) {
-        onBack()
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .safeDrawingPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -450,172 +434,123 @@ fun EmailAuthScreen(
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Top bar with Back navigation
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, RoomLedgerThemeTokens.extended.cardBorder)
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("email_auth_back_button")
                 ) {
-                    IconButton(
-                        onClick = { if (!isEmailAuthBusy) onBack() },
-                        enabled = !isEmailAuthBusy,
-                        modifier = Modifier.testTag("email_auth_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back to sign in options",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back to sign in options"
+                    )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column {
                     Text(
-                        text = if (isCreatingEmailAccount) {
-                            "Create Homeowner Account"
-                        } else {
-                            "Homeowner Email Sign-In"
-                        },
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        text = if (isCreateAccount) "Create Account" else "Email Sign-In",
+                        style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = stringResource(R.string.app_name),
+                        text = "RoomLedger · For homeowners & roommates",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Text(
-                text = if (isCreatingEmailAccount) {
-                    "Create an account with your email and password to manage your household ledger."
-                } else {
-                    "Sign in with your homeowner email and password to access your household ledger."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            if (errorMessage != null) {
+            errorMessage?.let { msg ->
                 Surface(
-                    color = RoomLedgerThemeTokens.extended.negativeContainer,
-                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = errorMessage!!,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = RoomLedgerThemeTokens.extended.negative,
-                        modifier = Modifier.padding(12.dp)
+                        text = msg,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(14.dp)
                     )
                 }
             }
 
-            if (infoMessage != null) {
+            infoMessage?.let { msg ->
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.small,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = infoMessage!!,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(12.dp)
+                        text = msg,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(14.dp)
                     )
                 }
             }
 
             LedgerCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = !isCreatingEmailAccount,
+                            selected = !isCreateAccount,
                             onClick = {
+                                isCreateAccount = false
                                 errorMessage = null
                                 infoMessage = null
-                                isCreatingEmailAccount = false
                             },
-                            label = {
-                                Text(
-                                    text = "Sign In",
-                                    fontWeight = if (!isCreatingEmailAccount) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
+                            label = { Text("Sign In", fontWeight = if (!isCreateAccount) FontWeight.SemiBold else FontWeight.Normal) },
                             colors = ledgerChoiceChipColors(),
-                            border = ledgerChoiceChipBorder(!isCreatingEmailAccount),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("email_mode_signin_chip")
+                            border = ledgerChoiceChipBorder(!isCreateAccount),
+                            modifier = Modifier.testTag("email_mode_sign_in_chip")
                         )
                         FilterChip(
-                            selected = isCreatingEmailAccount,
+                            selected = isCreateAccount,
                             onClick = {
+                                isCreateAccount = true
                                 errorMessage = null
                                 infoMessage = null
-                                isCreatingEmailAccount = true
                             },
-                            label = {
-                                Text(
-                                    text = stringResource(R.string.auth_create_account),
-                                    fontWeight = if (isCreatingEmailAccount) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
+                            label = { Text("Create Account", fontWeight = if (isCreateAccount) FontWeight.SemiBold else FontWeight.Normal) },
                             colors = ledgerChoiceChipColors(),
-                            border = ledgerChoiceChipBorder(isCreatingEmailAccount),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("email_mode_signup_chip")
+                            border = ledgerChoiceChipBorder(isCreateAccount),
+                            modifier = Modifier.testTag("email_mode_sign_up_chip")
                         )
                     }
 
-                    if (isCreatingEmailAccount) {
+                    if (isCreateAccount) {
                         OutlinedTextField(
-                            value = emailDisplayName,
-                            onValueChange = {
-                                errorMessage = null
-                                emailDisplayName = it.take(80)
-                            },
-                            label = { Text(stringResource(R.string.auth_display_name_label)) },
-                            placeholder = { Text("e.g., Sajib") },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Person, contentDescription = null)
-                            },
+                            value = displayName,
+                            onValueChange = { displayName = it.take(80) },
+                            label = { Text("Your Name") },
+                            placeholder = { Text("e.g., Sajib or Alif") },
+                            leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Next
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("email_auth_name_input")
+                                .testTag("email_display_name_input")
                         )
                     }
 
                     OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = {
-                            errorMessage = null
-                            infoMessage = null
-                            emailInput = it.take(160)
-                        },
-                        label = { Text(stringResource(R.string.auth_email_label)) },
-                        placeholder = { Text("you@example.com") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Email, contentDescription = null)
-                        },
+                        value = email,
+                        onValueChange = { email = it.take(160) },
+                        label = { Text("Email Address") },
+                        placeholder = { Text("you@gmail.com") },
+                        leadingIcon = { Icon(Icons.Rounded.Email, contentDescription = null) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Email,
@@ -623,27 +558,21 @@ fun EmailAuthScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("email_auth_email_input")
+                            .testTag("email_address_input")
                     )
 
                     OutlinedTextField(
-                        value = passwordInput,
-                        onValueChange = {
-                            errorMessage = null
-                            infoMessage = null
-                            passwordInput = it.take(128)
-                        },
-                        label = { Text(stringResource(R.string.auth_password_label)) },
+                        value = password,
+                        onValueChange = { password = it.take(128) },
+                        label = { Text("Password") },
                         placeholder = {
-                            Text(if (isCreatingEmailAccount) "At least 6 characters" else "Enter your password")
+                            Text(if (isCreateAccount) "At least 6 characters" else "Enter your password")
                         },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Lock, contentDescription = null)
-                        },
+                        leadingIcon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
                         trailingIcon = {
                             IconButton(
                                 onClick = { passwordVisible = !passwordVisible },
-                                modifier = Modifier.testTag("email_auth_password_visibility_toggle")
+                                modifier = Modifier.testTag("toggle_password_visibility_button")
                             ) {
                                 Icon(
                                     imageVector = if (passwordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -659,10 +588,10 @@ fun EmailAuthScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("email_auth_password_input")
+                            .testTag("email_password_input")
                     )
 
-                    if (!isCreatingEmailAccount) {
+                    if (!isCreateAccount) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -671,24 +600,17 @@ fun EmailAuthScreen(
                                 onClick = {
                                     errorMessage = null
                                     infoMessage = null
-                                    isEmailAuthBusy = true
                                     sendPasswordReset(
-                                        email = emailInput,
-                                        onSent = { msg ->
-                                            isEmailAuthBusy = false
-                                            infoMessage = msg
-                                        },
-                                        onError = { err ->
-                                            isEmailAuthBusy = false
-                                            errorMessage = err
-                                        },
+                                        email = email,
+                                        onSent = { msg -> infoMessage = msg },
+                                        onError = { err -> errorMessage = err },
                                         scope = scope
                                     )
                                 },
-                                enabled = !isEmailAuthBusy,
-                                modifier = Modifier.testTag("email_auth_forgot_password_button")
+                                enabled = !isLoading,
+                                modifier = Modifier.testTag("forgot_password_button")
                             ) {
-                                Text(stringResource(R.string.auth_forgot_password))
+                                Text("Forgot password?")
                             }
                         }
                     }
@@ -697,63 +619,61 @@ fun EmailAuthScreen(
                         onClick = {
                             errorMessage = null
                             infoMessage = null
-                            isEmailAuthBusy = true
-                            if (isCreatingEmailAccount) {
+                            isLoading = true
+                            if (isCreateAccount) {
                                 signUpWithEmail(
-                                    displayName = emailDisplayName,
-                                    email = emailInput,
-                                    password = passwordInput,
+                                    displayName = displayName,
+                                    email = email,
+                                    password = password,
                                     onAuthSuccess = {
-                                        isEmailAuthBusy = false
+                                        isLoading = false
                                         onAuthSuccess()
                                     },
                                     onAuthError = { err ->
-                                        isEmailAuthBusy = false
+                                        isLoading = false
                                         errorMessage = err
                                     },
                                     scope = scope
                                 )
                             } else {
                                 signInWithEmail(
-                                    email = emailInput,
-                                    password = passwordInput,
+                                    email = email,
+                                    password = password,
                                     onAuthSuccess = {
-                                        isEmailAuthBusy = false
+                                        isLoading = false
                                         onAuthSuccess()
                                     },
                                     onAuthError = { err ->
-                                        isEmailAuthBusy = false
+                                        isLoading = false
                                         errorMessage = err
                                     },
                                     scope = scope
                                 )
                             }
                         },
-                        enabled = !isEmailAuthBusy && emailInput.trim().isNotEmpty() && passwordInput.isNotEmpty(),
+                        enabled = !isLoading && email.isNotBlank() && password.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .testTag("email_auth_submit_button"),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
+                            .testTag("email_auth_submit_button")
                     ) {
-                        if (isEmailAuthBusy) {
+                        if (isLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Login,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isCreatingEmailAccount) {
-                                    stringResource(R.string.auth_create_account)
-                                } else {
-                                    stringResource(R.string.auth_sign_in_email)
-                                },
-                                style = MaterialTheme.typography.labelLarge
+                                text = if (isCreateAccount) "Create Account" else "Sign in with Email",
+                                style = MaterialTheme.typography.titleSmall
                             )
                         }
                     }
@@ -761,142 +681,286 @@ fun EmailAuthScreen(
             }
 
             TextButton(
-                onClick = { if (!isEmailAuthBusy) onBack() },
-                enabled = !isEmailAuthBusy,
+                onClick = onBack,
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
                     .testTag("email_auth_return_button")
             ) {
-                Text("Back to all sign-in options")
+                Text("Back to Google Sign-In")
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }
 
+private val ONBOARDING_CURRENCIES = listOf("$", "€", "£", "৳", "₹", "C$")
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HouseholdOnboardingScreen(
     userName: String,
+    userEmail: String = "",
     isBusy: Boolean,
-    onCreateHousehold: (roomName: String, roommatesCsv: String, currency: String) -> Unit,
+    onCreateHousehold: (roomName: String, roommatesCsv: String, currencySymbol: String) -> Unit,
+    onJoinHousehold: (code: String, preferredName: String) -> Unit,
     onSignOut: () -> Unit
 ) {
+    var modeJoin by remember { mutableStateOf(true) }
+    var inviteCode by remember { mutableStateOf("") }
+    var joinDisplayName by remember(userName) { mutableStateOf(userName) }
+
     var roomName by remember { mutableStateOf("") }
     var roommatesCsv by remember { mutableStateOf("") }
-    var currencySymbol by remember { mutableStateOf("$") }
+    var selectedCurrency by remember { mutableStateOf("$") }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.Center
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Homeowner · ${userName.ifBlank { "Account" }}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
+                        text = "Welcome, ${userName.ifBlank { "Friend" }}",
+                        style = MaterialTheme.typography.headlineSmall
                     )
-                    Text(
-                        text = stringResource(R.string.onboarding_title),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
+                    if (userEmail.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = RoomLedgerThemeTokens.extended.positive,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = userEmail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
                 TextButton(
                     onClick = onSignOut,
                     modifier = Modifier.testTag("onboarding_sign_out_button")
                 ) {
-                    Text(stringResource(R.string.action_sign_out))
+                    Text("Sign Out")
                 }
             }
 
-            LedgerCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text(
-                        text = "Create your shared monthly ledger",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "Includes fixed House Rent ($935.00) and Internet ($40.21) monthly splits. Your roommates can join anytime using just your Homeowner Code and their username.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = roomName,
-                        onValueChange = { roomName = it.take(60) },
-                        label = { Text(stringResource(R.string.onboarding_room_name_label)) },
-                        placeholder = { Text("e.g., MARFA or Apt 4B") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("room_name_input")
-                    )
-                    OutlinedTextField(
-                        value = roommatesCsv,
-                        onValueChange = { roommatesCsv = it },
-                        label = { Text(stringResource(R.string.onboarding_roommates_hint)) },
-                        placeholder = { Text("e.g., Alif, Moudud") },
-                        supportingText = {
-                            Text("Pre-add roommate names now, or let them enter their username with your Homeowner Code.")
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("roommates_csv_input")
-                    )
-                    OutlinedTextField(
-                        value = currencySymbol,
-                        onValueChange = { currencySymbol = it.take(3) },
-                        label = { Text("Currency Symbol") },
-                        singleLine = true,
-                        modifier = Modifier.width(140.dp)
-                    )
-                    Button(
-                        onClick = {
-                            onCreateHousehold(
-                                roomName.ifBlank { "Our Home" },
-                                roommatesCsv,
-                                currencySymbol
-                            )
-                        },
-                        enabled = !isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("create_household_button")
+            // Mode switcher: Join Existing Home vs Create New Home
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilterChip(
+                    selected = modeJoin,
+                    onClick = { modeJoin = true },
+                    leadingIcon = { Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    label = { Text("Join a Home", fontWeight = if (modeJoin) FontWeight.SemiBold else FontWeight.Normal) },
+                    colors = ledgerChoiceChipColors(),
+                    border = ledgerChoiceChipBorder(modeJoin),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("onboarding_join_tab")
+                )
+                FilterChip(
+                    selected = !modeJoin,
+                    onClick = { modeJoin = false },
+                    leadingIcon = { Icon(Icons.Rounded.AddHome, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    label = { Text("Create Home", fontWeight = if (!modeJoin) FontWeight.SemiBold else FontWeight.Normal) },
+                    colors = ledgerChoiceChipColors(),
+                    border = ledgerChoiceChipBorder(!modeJoin),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("onboarding_create_tab")
+                )
+            }
+
+            if (modeJoin) {
+                LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (isBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Text(stringResource(R.string.onboarding_create_button))
+                        Text(
+                            text = "Join with Homeowner Code",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Enter the Homeowner Code shared by your roommate. Your verified account will be linked to the house ledger immediately.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = inviteCode,
+                            onValueChange = { raw ->
+                                inviteCode = raw.uppercase().filter { it.isLetterOrDigit() }.take(10)
+                            },
+                            label = { Text("Homeowner Code") },
+                            placeholder = { Text("e.g., MARFA924") },
+                            leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                            textStyle = MonoAmountMedium,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Characters,
+                                imeAction = ImeAction.Next
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("onboarding_join_code_input")
+                        )
+
+                        OutlinedTextField(
+                            value = joinDisplayName,
+                            onValueChange = { joinDisplayName = it.take(60) },
+                            label = { Text("Display Name in Household") },
+                            placeholder = { Text("e.g., Alif or Moudud") },
+                            leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Done
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("onboarding_join_name_input")
+                        )
+
+                        Button(
+                            onClick = { onJoinHousehold(inviteCode, joinDisplayName) },
+                            enabled = !isBusy && inviteCode.length >= 6 && joinDisplayName.isNotBlank(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("onboarding_join_button")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Text("Join Household")
+                            }
+                        }
+                    }
+                }
+            } else {
+                LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = "Create Your Household",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "You'll get a unique Homeowner Code to invite roommates. Fixed House Rent and Internet bills are included automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = roomName,
+                            onValueChange = { roomName = it.take(60) },
+                            label = { Text("Household / Room Name") },
+                            placeholder = { Text("e.g., MARFA or Apt 4B") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("onboarding_room_name_input")
+                        )
+
+                        OutlinedTextField(
+                            value = roommatesCsv,
+                            onValueChange = { roommatesCsv = it.take(240) },
+                            label = { Text("Roommates (optional, comma-separated)") },
+                            placeholder = { Text("e.g., Alif, Moudud") },
+                            supportingText = {
+                                Text("Roommates can also join automatically after signing in with Gmail or Email.")
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("onboarding_roommates_input")
+                        )
+
+                        Text(
+                            text = "Currency Symbol",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ONBOARDING_CURRENCIES.forEach { sym ->
+                                val selected = selectedCurrency == sym
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { selectedCurrency = sym },
+                                    label = { Text(sym, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
+                                    colors = ledgerChoiceChipColors(),
+                                    border = ledgerChoiceChipBorder(selected)
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                onCreateHousehold(
+                                    roomName.trim().ifBlank { "Our Home" },
+                                    roommatesCsv,
+                                    selectedCurrency
+                                )
+                            },
+                            enabled = !isBusy && roomName.trim().isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("onboarding_create_button")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Text("Create Home & Get Code")
+                            }
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

@@ -35,10 +35,12 @@ import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LockReset
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -125,6 +127,7 @@ fun SettingsSheetContent(
     onOpenBillsTab: () -> Unit,
     onOpenRoomTab: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
+    onSendPasswordReset: () -> Unit,
     onExitSession: () -> Unit,
     onLeaveHousePermanently: () -> Unit
 ) {
@@ -769,7 +772,66 @@ fun SettingsSheetContent(
             }
         }
 
-        // 4. Roommates & Session Actions
+        // 6. Account & Security
+        LedgerCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = RoomLedgerThemeTokens.extended.positive,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Account & Security",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = state.authProviderLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "${if (state.isHouseOwner) "Homeowner" else "Roommate"} · ${state.userProfile.email.ifBlank { state.userProfile.displayName }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (state.isEmailPasswordAccount && state.userProfile.email.isNotBlank()) {
+                    FilledTonalButton(
+                        onClick = onSendPasswordReset,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_password_reset_button")
+                    ) {
+                        Icon(Icons.Rounded.LockReset, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Send Password Reset Email")
+                    }
+                }
+            }
+        }
+
+        // 7. Roommates & Session Actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -778,6 +840,7 @@ fun SettingsSheetContent(
                 onClick = onOpenRoomTab,
                 modifier = Modifier
                     .weight(1f)
+                    .height(48.dp)
                     .testTag("settings_open_room_button")
             ) {
                 Icon(Icons.Rounded.Group, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -793,7 +856,7 @@ fun SettingsSheetContent(
             ) {
                 Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (state.isHomeowner) "Sign Out" else "Switch Room")
+                Text("Sign Out")
             }
         }
 

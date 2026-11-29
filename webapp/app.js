@@ -24,6 +24,7 @@ import {
   onSnapshot,
   writeBatch,
   deleteField,
+  arrayUnion,
   arrayRemove,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
@@ -52,12 +53,13 @@ const state = {
   theme: localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light",
   authView: "main", // "main" | "email"
   emailMode: "signin", // "signin" | "signup"
+  onboardingMode: readCodeFromUrl() ? "join" : "join", // "join" | "create"
   authError: null,
   authInfo: null,
   authBusy: false,
   firebaseReady: false,
   firebaseUser: null,
-  roommateSession: loadRoommateSession(),
+  roommateSession: null,
   userProfile: null,
   household: null,
   expenses: [],
@@ -77,6 +79,7 @@ let receiptAiModel = null;
 let auth = null;
 let db = null;
 let unsubscribers = [];
+let subUnsubscribers = [];
 let activeCameraStream = null;
 
 function stopActiveCamera() {
@@ -320,7 +323,15 @@ function calculateMonthlySheet() {
   };
 }
 
+function clearSubListeners() {
+  for (const unsub of subUnsubscribers) {
+    try { unsub(); } catch { /* ignore */ }
+  }
+  subUnsubscribers = [];
+}
+
 function clearSubscriptions() {
+  clearSubListeners();
   for (const unsub of unsubscribers) {
     try {
       unsub();
@@ -331,82 +342,82 @@ function clearSubscriptions() {
   unsubscribers = [];
 }
 
-function subscribeHouseholdData(householdId, accessCode, homeownerUid) {
-  clearSubscriptions();
+function subscribeHouseholdData(householdId, uid) {
+  clearSubListeners();
+  let subAttachedForHousehold = null;
 
   const hhRef = doc(db, "households", householdId);
-  unsubscribers.push(
-    onSnapshot(
-      hhRef,
-      (snap) => {
-        if (!snap.exists()) {
-          state.household = null;
-          if (!homeownerUid && state.roommateSession) {
-            clearSubscriptions();
-            saveRoommateSession(null);
-            state.expenses = [];
-            state.settlements = [];
-            state.recurringBills = [];
-            showToast("This household was deleted by the homeowner.");
-          }
-          render();
-          return;
-        }
-        const hh = { id: snap.id, ...snap.data() };
-        if (!homeownerUid && state.roommateSession && !hh.members?.[state.roommateSession.memberId]) {
-          clearSubscriptions();
-          saveRoommateSession(null);
-          state.household = null;
-          state.expenses = [];
-          state.settlements = [];
-          state.recurringBills = [];
-          showToast("You were removed from this household.");
-          render();
-          return;
-        }
-        state.household = hh;
+  const hhUnsub = onSnapshot(
+    hhRef,
+    (snap) => {
+      if (!snap.exists()) {
+        clearSubListeners();
+        subAttachedForHousehold = null;
+        state.household = null;
+        state.expenses = [];
+        state.settlements = [];
+        state.recurringBills = [];
+        updateDoc(doc(db, "users", uid), { householdId: null, updatedAt: serverTimestamp() }).catch(() => {});
+        showToast("This household was deleted or is no longer available.");
         render();
-      },
-      (err) => {
-        showToast(err.message || "Could not sync household.");
+        return;
       }
-    )
+      const hh = { id: snap.id, ...snap.data() };
+      const memberUids = Array.isArray(hh.memberUids) ? hh.memberUids : [];
+      if (!memberUids.includes(uid)) {
+        clearSubListeners();
+        subAttachedForHousehold = null;
+        state.household = null;
+        state.expenses = [];
+        state.settlements = [];
+        state.recurringBills = [];
+        updateDoc(doc(db, "users", uid), { householdId: null, updatedAt: serverTimestamp() }).catch(() => {});
+        showToast(`You are no longer a member of ${hh.name}.`);
+        render();
+        return;
+      }
+      state.household = hh;
+
+      if (subAttachedForHousehold !== householdId) {
+        clearSubListeners();
+        subAttachedForHousehold = householdId;
+        const watchSub = (subName, setter) => {
+          const colRef = collection(db, "households", householdId, subName);
+          subUnsubscribers.push(
+            onSnapshot(
+              colRef,
+              (subSnap) => {
+                setter(subSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+                const avail = computeAvailableMonthKeys();
+                if (!avail.includes(state.selectedMonthKey)) {
+                  state.selectedMonthKey = avail[avail.length - 1] || currentMonthKey();
+                }
+                render();
+              },
+              (err) => {
+                console.warn(`Sync warning on ${subName}:`, err.code);
+              }
+            )
+          );
+        };
+        watchSub("expenses", (list) => { state.expenses = list; });
+        watchSub("settlements", (list) => { state.settlements = list; });
+        watchSub("recurringBills", (list) => { state.recurringBills = list; });
+      }
+      render();
+    },
+    (err) => {
+      showToast(err.message || "Could not sync household.");
+    }
   );
-
-  const subFilter = homeownerUid
-    ? where("memberUids", "array-contains", homeownerUid)
-    : where("accessCode", "==", accessCode);
-
-  const watchSub = (subName, setter) => {
-    const q = query(collection(db, "households", householdId, subName), subFilter);
-    unsubscribers.push(
-      onSnapshot(
-        q,
-        (snap) => {
-          setter(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-          const avail = computeAvailableMonthKeys();
-          if (!avail.includes(state.selectedMonthKey)) {
-            state.selectedMonthKey = avail[avail.length - 1] || currentMonthKey();
-          }
-          render();
-        },
-        (err) => {
-          console.warn(`Sync warning on ${subName}:`, err.code);
-        }
-      )
-    );
-  };
-
-  watchSub("expenses", (list) => { state.expenses = list; });
-  watchSub("settlements", (list) => { state.settlements = list; });
-  watchSub("recurringBills", (list) => { state.recurringBills = list; });
+  unsubscribers.push(hhUnsub);
 }
 
 async function ensureHomeownerProfileAndWatch(user) {
   clearSubscriptions();
   const userRef = doc(db, "users", user.uid);
   const existing = await getDoc(userRef);
-  const safeName = (user.displayName || user.email?.split("@")[0] || "Homeowner").trim().slice(0, 80) || "Homeowner";
+  const safeName = (user.displayName || user.email?.split("@")[0] || "Member").trim().slice(0, 80) || "Member";
   const safeEmail = (user.email || "").trim().slice(0, 160);
 
   if (!existing.exists()) {
@@ -420,13 +431,17 @@ async function ensureHomeownerProfileAndWatch(user) {
     });
   }
 
+  let watchedHouseholdId = null;
   unsubscribers.push(
     onSnapshot(userRef, (snap) => {
       state.userProfile = snap.exists() ? snap.data() : null;
-      const hhId = state.userProfile?.householdId;
-      if (hhId && state.household?.id !== hhId) {
-        subscribeHouseholdData(hhId, null, user.uid);
+      const hhId = state.userProfile?.householdId || null;
+      if (hhId && watchedHouseholdId !== hhId) {
+        watchedHouseholdId = hhId;
+        subscribeHouseholdData(hhId, user.uid);
       } else if (!hhId) {
+        watchedHouseholdId = null;
+        clearSubListeners();
         state.household = null;
         state.expenses = [];
         state.settlements = [];
@@ -437,14 +452,14 @@ async function ensureHomeownerProfileAndWatch(user) {
   );
 }
 
-async function joinAsRoommate(rawCode, rawUsername) {
+async function joinHouseholdAuthenticatedWeb(rawCode, rawDisplayName) {
+  const user = state.firebaseUser;
+  if (!user) throw new Error("Please sign in with Google (Gmail) or Email first.");
+
   const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const username = rawUsername.trim().slice(0, 60);
+  const displayName = (rawDisplayName || user.displayName || user.email?.split("@")[0] || "Roommate").trim().slice(0, 60) || "Roommate";
   if (!/^[A-Z0-9]{6,10}$/.test(code)) {
     throw new Error("Enter a valid Homeowner Code (6–10 letters/numbers).");
-  }
-  if (!username) {
-    throw new Error("Enter your username to join.");
   }
 
   const codeSnap = await getDoc(doc(db, "inviteCodes", code));
@@ -458,33 +473,33 @@ async function joinAsRoommate(rawCode, rawUsername) {
     throw new Error("Household no longer exists.");
   }
   const hh = hhSnap.data();
-  const entries = Object.entries(hh.members || {});
-  const match = entries.find(([, p]) => (p.name || "").trim().toLowerCase() === username.toLowerCase());
+  const existingUids = Array.isArray(hh.memberUids) ? hh.memberUids : [];
+  const existingMembersCount = Object.keys(hh.members || {}).length;
 
-  let memberId;
-  let resolvedName;
-  if (match) {
-    memberId = match[0];
-    resolvedName = match[1].name || username;
-  } else {
-    if (entries.length >= 16) throw new Error("This household has reached its roommate limit.");
-    const slotId = `rm_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
+  if (!existingUids.includes(user.uid)) {
+    if (existingUids.length >= 12 || existingMembersCount >= 16) {
+      throw new Error("This household has reached its roommate limit.");
+    }
+    const palette = ["#0284C7", "#7C3AED", "#D97706", "#0D9488", "#DC2626", "#059669"];
+    const color = palette[existingMembersCount % palette.length];
     await updateDoc(hhRef, {
-      [`members.${slotId}`]: {
-        name: username,
-        avatarColorHex: "#374151",
+      memberUids: arrayUnion(user.uid),
+      [`members.${user.uid}`]: {
+        name: displayName,
+        avatarColorHex: color,
         openingBalanceCents: 0,
-        linkedUid: ""
+        linkedUid: user.uid
       },
       updatedAt: serverTimestamp()
     });
-    memberId = slotId;
-    resolvedName = username;
   }
 
-  const session = { householdId, homeownerCode: code, memberId, username: resolvedName };
-  saveRoommateSession(session);
-  subscribeHouseholdData(householdId, code, null);
+  await updateDoc(doc(db, "users", user.uid), {
+    householdId,
+    updatedAt: serverTimestamp()
+  });
+  state.prefillCode = "";
+  showToast(`Joined ${hh.name} securely!`);
 }
 
 async function createHouseholdWeb(roomName, roommatesCsv, currencySymbol) {
@@ -587,11 +602,25 @@ async function createHouseholdWeb(roomName, roommatesCsv, currencySymbol) {
 }
 
 function activeActorId() {
-  return state.firebaseUser ? state.firebaseUser.uid : state.roommateSession?.memberId || "";
+  return state.firebaseUser ? state.firebaseUser.uid : "";
 }
 
 function isHouseOwnerSession() {
   return Boolean(state.firebaseUser && state.household && state.firebaseUser.uid === state.household.createdByUid);
+}
+
+function getAuthProviderInfo(user) {
+  const ids = (user?.providerData || []).map((p) => p.providerId);
+  const hasGoogle = ids.includes("google.com");
+  const hasPassword = ids.includes("password");
+  const label = hasGoogle && hasPassword
+    ? "Google (Gmail) & Email"
+    : hasGoogle
+      ? "Google (Gmail)"
+      : hasPassword
+        ? "Email & Password"
+        : "Verified Account";
+  return { label, hasGoogle, hasPassword };
 }
 
 const MAX_RECEIPT_BASE64_CHARS = 520000;
@@ -1391,23 +1420,6 @@ function renderConfigSetup() {
 }
 
 function renderAuthMain() {
-  const codeInput = el("input", {
-    class: "input mono",
-    placeholder: "e.g., K7M9P4X2",
-    maxlength: "10",
-    value: state.prefillCode
-  });
-  codeInput.addEventListener("input", () => {
-    codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
-    state.prefillCode = codeInput.value;
-  });
-
-  const userInput = el("input", {
-    class: "input",
-    placeholder: "e.g., Alif or Moudud",
-    maxlength: "60"
-  });
-
   return el("div", { class: "auth-shell" }, [
     el("div", { class: "row-between" }, [
       el("div", { class: "row" }, [
@@ -1426,38 +1438,24 @@ function renderAuthMain() {
     el("div", { class: "hero-card" }, [
       el("span", { class: "label-xs", text: "ANDROID + WEB LIVE SYNC", style: "color:#cbd2dc" }),
       el("h2", { class: "title-lg", text: "Shared monthly rent, electricity & groceries", style: "color:#fff" }),
-      el("span", { class: "hero-pill", text: "No Sign-Up Needed for Roommates" })
+      el("span", { class: "hero-pill", text: "Protected by Google (Gmail) & Firebase Auth" })
     ]),
+    state.prefillCode
+      ? el("div", {
+          class: "banner banner-info",
+          text: `Invite code ${state.prefillCode} detected — sign in with Google (Gmail) or Email to join this room securely.`
+        })
+      : null,
     state.authError ? el("div", { class: "banner banner-error", text: state.authError }) : null,
     el("div", { class: "card col" }, [
-      el("h2", { class: "title-md", text: "Join as Roommate" }),
-      el("div", { class: "field" }, [el("label", { text: "Homeowner Code" }), codeInput]),
-      el("div", { class: "field" }, [el("label", { text: "Your Username" }), userInput]),
+      el("h2", { class: "title-md", text: "Sign in to Continue" }),
+      el("p", {
+        class: "muted",
+        text: "Required for both homeowners and roommates to protect shared expenses, receipt photos, and Zelle settlements."
+      }),
       el("button", {
         class: "btn btn-primary btn-full",
-        text: state.authBusy ? "Joining..." : "Enter Room",
-        disabled: state.authBusy,
-        onClick: async () => {
-          state.authError = null;
-          state.authBusy = true;
-          render();
-          try {
-            await joinAsRoommate(codeInput.value, userInput.value);
-          } catch (err) {
-            state.authError = err.message || "Could not join room.";
-          } finally {
-            state.authBusy = false;
-            render();
-          }
-        }
-      })
-    ]),
-    el("div", { class: "divider-label", text: "HOMEOWNER" }),
-    el("div", { class: "card col" }, [
-      el("h3", { class: "title-sm", text: "Are you the Homeowner?" }),
-      el("button", {
-        class: "btn btn-outline btn-full",
-        text: "Sign in with Google",
+        text: state.authBusy ? "Signing in..." : "Continue with Google (Gmail)",
         disabled: state.authBusy,
         onClick: async () => {
           state.authError = null;
@@ -1484,14 +1482,15 @@ function renderAuthMain() {
           render();
         }
       })
-    ])
+    ]),
+    el("div", { class: "banner banner-info", text: "Joining a roommate's house? Sign in with Gmail or Email first, then enter the Homeowner Code on the next screen." })
   ]);
 }
 
 function renderEmailAuthPage() {
   const isSignup = state.emailMode === "signup";
-  const nameInput = el("input", { class: "input", placeholder: "e.g., Sajib", maxlength: "80" });
-  const emailInput = el("input", { class: "input", type: "email", placeholder: "you@example.com", maxlength: "160" });
+  const nameInput = el("input", { class: "input", placeholder: "e.g., Sajib or Alif", maxlength: "80" });
+  const emailInput = el("input", { class: "input", type: "email", placeholder: "you@gmail.com", maxlength: "160" });
   const passInput = el("input", {
     class: "input",
     type: "password",
@@ -1513,8 +1512,8 @@ function renderEmailAuthPage() {
         }
       }),
       el("div", {}, [
-        el("h1", { class: "title-lg", text: isSignup ? "Create Homeowner Account" : "Homeowner Email Sign-In" }),
-        el("p", { class: "muted", text: "RoomLedger · Syncs live with your Android app" })
+        el("h1", { class: "title-lg", text: isSignup ? "Create Account" : "Email Sign-In" }),
+        el("p", { class: "muted", text: "RoomLedger · For homeowners & roommates" })
       ])
     ]),
     state.authError ? el("div", { class: "banner banner-error", text: state.authError }) : null,
@@ -1597,13 +1596,35 @@ function renderEmailAuthPage() {
     ]),
     el("button", {
       class: "btn btn-ghost",
-      text: "Back to all sign-in options",
+      text: "Back to Google Sign-In",
       onClick: () => { state.authView = "main"; render(); }
     })
   ]);
 }
 
 function renderOnboarding() {
+  const user = state.firebaseUser;
+  const providerInfo = getAuthProviderInfo(user);
+  const defaultName = (state.userProfile?.displayName || user?.displayName || user?.email?.split("@")[0] || "").trim();
+  const isJoinMode = state.onboardingMode !== "create";
+
+  const codeInput = el("input", {
+    class: "input mono",
+    placeholder: "e.g., MARFA924",
+    maxlength: "10",
+    value: state.prefillCode
+  });
+  codeInput.addEventListener("input", () => {
+    codeInput.value = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
+    state.prefillCode = codeInput.value;
+  });
+  const joinNameInput = el("input", {
+    class: "input",
+    placeholder: "e.g., Alif or Moudud",
+    maxlength: "60",
+    value: defaultName
+  });
+
   const roomInput = el("input", { class: "input", placeholder: "e.g., MARFA or Apt 4B", maxlength: "60" });
   const rmInput = el("input", { class: "input", placeholder: "e.g., Alif, Moudud" });
   const curInput = el("input", { class: "input", value: "$", maxlength: "4", style: "max-width:120px" });
@@ -1611,31 +1632,78 @@ function renderOnboarding() {
   return el("div", { class: "auth-shell" }, [
     el("div", { class: "row-between" }, [
       el("div", {}, [
-        el("span", { class: "label-xs", text: "HOMEOWNER SETUP" }),
-        el("h1", { class: "title-lg", text: "Set up your home" })
+        el("span", { class: "label-xs", text: `SIGNED IN VIA ${providerInfo.label.toUpperCase()}` }),
+        el("h1", { class: "title-lg", text: `Welcome, ${defaultName || "Friend"}` }),
+        user?.email ? el("p", { class: "muted", text: user.email }) : null
       ]),
       el("button", { class: "btn btn-ghost", text: "Sign Out", onClick: exitSession })
     ]),
-    el("div", { class: "card col" }, [
-      el("p", {
-        class: "muted",
-        text: "Creates your live Firestore household synced with the Android app (includes fixed House Rent and Internet)."
-      }),
-      el("div", { class: "field" }, [el("label", { text: "Household Name" }), roomInput]),
-      el("div", { class: "field" }, [el("label", { text: "Roommates (optional, comma-separated)" }), rmInput]),
-      el("div", { class: "field" }, [el("label", { text: "Currency Symbol" }), curInput]),
+    el("div", { class: "chip-row" }, [
       el("button", {
-        class: "btn btn-primary btn-full",
-        text: "Create Home & Get Code",
-        onClick: async () => {
-          try {
-            await createHouseholdWeb(roomInput.value, rmInput.value, curInput.value);
-          } catch (err) {
-            showToast(err.message || "Could not create household.");
-          }
-        }
+        class: `chip ${isJoinMode ? "active" : ""}`,
+        text: "Join a Home",
+        onClick: () => { state.onboardingMode = "join"; render(); }
+      }),
+      el("button", {
+        class: `chip ${!isJoinMode ? "active" : ""}`,
+        text: "Create Home",
+        onClick: () => { state.onboardingMode = "create"; render(); }
       })
-    ])
+    ]),
+    isJoinMode
+      ? el("div", { class: "card col" }, [
+          el("h2", { class: "title-md", text: "Join with Homeowner Code" }),
+          el("p", {
+            class: "muted",
+            text: "Enter the Homeowner Code shared by your roommate to link your verified account to the household ledger."
+          }),
+          el("div", { class: "field" }, [el("label", { text: "Homeowner Code" }), codeInput]),
+          el("div", { class: "field" }, [el("label", { text: "Display Name in Household" }), joinNameInput]),
+          el("button", {
+            class: "btn btn-primary btn-full",
+            text: state.authBusy ? "Joining..." : "Join Household",
+            disabled: state.authBusy,
+            onClick: async () => {
+              state.authBusy = true;
+              render();
+              try {
+                await joinHouseholdAuthenticatedWeb(codeInput.value, joinNameInput.value);
+              } catch (err) {
+                showToast(err.message || "Could not join household.");
+              } finally {
+                state.authBusy = false;
+                render();
+              }
+            }
+          })
+        ])
+      : el("div", { class: "card col" }, [
+          el("h2", { class: "title-md", text: "Create Your Household" }),
+          el("p", {
+            class: "muted",
+            text: "Creates your live Firestore household synced with the Android app (includes fixed House Rent and Internet)."
+          }),
+          el("div", { class: "field" }, [el("label", { text: "Household Name" }), roomInput]),
+          el("div", { class: "field" }, [el("label", { text: "Roommates (optional, comma-separated)" }), rmInput]),
+          el("div", { class: "field" }, [el("label", { text: "Currency Symbol" }), curInput]),
+          el("button", {
+            class: "btn btn-primary btn-full",
+            text: state.authBusy ? "Creating..." : "Create Home & Get Code",
+            disabled: state.authBusy,
+            onClick: async () => {
+              state.authBusy = true;
+              render();
+              try {
+                await createHouseholdWeb(roomInput.value, rmInput.value, curInput.value);
+              } catch (err) {
+                showToast(err.message || "Could not create household.");
+              } finally {
+                state.authBusy = false;
+                render();
+              }
+            }
+          })
+        ])
   ]);
 }
 
@@ -1644,7 +1712,7 @@ function renderAddExpenseModal() {
   const sym = hh.currencySymbol || "$";
   const members = memberList(hh);
   const myId = activeActorId();
-  const canCombined = hh.rentIncludesElectricity !== false && (Boolean(state.firebaseUser) || hh.allowRoommatesRentSplit !== false);
+  const canCombined = hh.rentIncludesElectricity !== false && (isHouseOwnerSession() || hh.allowRoommatesRentSplit !== false);
   const fixedRent = effectiveFixedRentCents(hh, state.recurringBills);
 
   let selectedCategory = "FOOD_GROCERIES";
@@ -2188,7 +2256,7 @@ function renderDashboard() {
   const monthIdx = availMonths.indexOf(state.selectedMonthKey);
   const myId = activeActorId();
   const myRow = summary.memberRows.find((r) => r.memberId === myId);
-  const isHomeowner = Boolean(state.firebaseUser);
+  const isHouseOwner = isHouseOwnerSession();
 
   const myPending = myRow?.thisMonthPendingCents || 0;
   const statusText = myPending < 0
@@ -2241,7 +2309,7 @@ function renderDashboard() {
       el("div", { class: "hero-card", style: "margin-bottom:16px" }, [
         el("div", { class: "row-between" }, [
           el("span", { class: "label-xs", text: "YOUR MONTHLY SPENDING", style: "color:#cbd2dc" }),
-          el("span", { class: "hero-pill", text: isHomeowner ? `Owner · ${myRow?.name || "You"}` : (myRow?.name || "Roommate") })
+          el("span", { class: "hero-pill", text: isHouseOwner ? `Owner · ${myRow?.name || "You"}` : (myRow?.name || "Roommate") })
         ]),
         el("div", { class: "hero-amount mono", text: formatMoney(myRow?.spentCents || 0, sym) }),
         el("div", { class: "hero-pill", style: `color:${statusDotColor}` }, [
@@ -2490,10 +2558,34 @@ function renderDashboard() {
         }))
       ]),
       el("div", { class: "card col" }, [
-        el("div", { class: "title-sm", text: isHomeowner ? `Homeowner · ${state.firebaseUser.email || ""}` : `Roommate · ${state.roommateSession?.username || ""}` }),
+        (() => {
+          const providerInfo = getAuthProviderInfo(state.firebaseUser);
+          return el("div", { class: "row-between" }, [
+            el("span", { class: "label-xs", text: "ACCOUNT & SECURITY" }),
+            el("span", { class: "status-pill status-owed", text: providerInfo.label })
+          ]);
+        })(),
+        el("div", {
+          class: "title-sm",
+          text: `${isHouseOwner ? "Homeowner" : "Roommate"} · ${state.firebaseUser?.email || myRow?.name || ""}`
+        }),
+        getAuthProviderInfo(state.firebaseUser).hasPassword && state.firebaseUser?.email
+          ? el("button", {
+              class: "btn btn-tonal btn-full",
+              text: "Send Password Reset Email",
+              onClick: async () => {
+                try {
+                  await sendPasswordResetEmail(auth, state.firebaseUser.email);
+                } catch {
+                  // Ignore enumeration errors
+                }
+                showToast(`Password reset link sent to ${state.firebaseUser.email}`);
+              }
+            })
+          : null,
         el("button", {
           class: "btn btn-outline btn-full",
-          text: isHomeowner ? "Sign Out" : "Switch Room / Log Out",
+          text: "Sign Out",
           onClick: exitSession
         }),
         el("button", {
@@ -2558,16 +2650,12 @@ function render() {
     return;
   }
 
-  if (state.roommateSession && state.household) {
-    root.appendChild(renderDashboard());
-    return;
-  }
-
   root.appendChild(state.authView === "email" ? renderEmailAuthPage() : renderAuthMain());
 }
 
 function boot() {
   applyTheme(state.theme);
+  saveRoommateSession(null);
   const cfg = loadEffectiveFirebaseConfig();
   if (isConfigPlaceholder(cfg)) {
     state.firebaseReady = false;
@@ -2593,11 +2681,13 @@ function boot() {
     if (user) {
       saveRoommateSession(null);
       ensureHomeownerProfileAndWatch(user).catch((err) => showToast(err.message || "Could not load profile."));
-    } else if (state.roommateSession) {
-      subscribeHouseholdData(state.roommateSession.householdId, state.roommateSession.homeownerCode, null);
     } else {
       clearSubscriptions();
       state.household = null;
+      state.userProfile = null;
+      state.expenses = [];
+      state.settlements = [];
+      state.recurringBills = [];
       render();
     }
   });

@@ -82,6 +82,7 @@ import com.example.core.AppThemeMode
 import com.example.core.RoommateSessionStore
 import com.example.core.WebAppLinkStore
 import com.example.core.authStateFlow
+import com.example.core.sendPasswordReset
 import com.example.core.signOutSafely
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.RecurringBill
@@ -129,83 +130,69 @@ fun RoomLedgerApp(
     val auth = Firebase.auth
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val roommateSessionStore = remember(context) { RoommateSessionStore(context) }
-    val roommateSession by roommateSessionStore.session.collectAsStateWithLifecycle()
-    val joinRepository = remember(context) { HouseholdRepository(context) }
 
     val user = currentUser
-    val rmSession = roommateSession
 
-    LaunchedEffect(user?.uid) {
-        if (user != null) {
-            roommateSessionStore.clear()
-        }
+    LaunchedEffect(Unit) {
+        // Clear any legacy unauthenticated roommate session so every user signs in securely
+        roommateSessionStore.clear()
     }
 
-    when {
-        user != null -> {
-            val resolvedName = user.displayName
+    if (user != null) {
+        val resolvedName = user.displayName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(80)
+            ?: user.email
+                ?.substringBefore("@")
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
                 ?.take(80)
-                ?: user.email
-                    ?.substringBefore("@")
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.take(80)
-                ?: "Homeowner"
-            val activeSession = ActiveSession.Homeowner(
-                uid = user.uid,
-                displayName = resolvedName,
-                email = user.email.orEmpty().take(160),
-                photoUrl = user.photoUrl?.toString()
+            ?: "Member"
+        val providerIds = user.providerData.mapNotNull { it.providerId }
+        val hasGoogle = "google.com" in providerIds
+        val hasPassword = "password" in providerIds
+        val providerLabel = when {
+            hasGoogle && hasPassword -> "Google (Gmail) & Email"
+            hasGoogle -> "Google (Gmail)"
+            hasPassword -> "Email & Password"
+            else -> "Verified Account"
+        }
+        val activeSession = ActiveSession.Homeowner(
+            uid = user.uid,
+            displayName = resolvedName,
+            email = user.email.orEmpty().take(160),
+            photoUrl = user.photoUrl?.toString(),
+            authProviderLabel = providerLabel,
+            isEmailPasswordAccount = hasPassword
+        )
+        key("auth_${user.uid}") {
+            ActiveHouseholdHost(
+                session = activeSession,
+                roommateSessionStore = roommateSessionStore,
+                themeMode = themeMode,
+                onChangeThemeMode = onChangeThemeMode
             )
-            key("owner_${user.uid}") {
-                ActiveHouseholdHost(
-                    session = activeSession,
-                    roommateSessionStore = roommateSessionStore,
-                    themeMode = themeMode,
-                    onChangeThemeMode = onChangeThemeMode
-                )
-            }
         }
-
-        rmSession != null -> {
-            val activeSession = ActiveSession.Roommate(rmSession)
-            key("rm_${rmSession.householdId}_${rmSession.memberId}") {
-                ActiveHouseholdHost(
-                    session = activeSession,
-                    roommateSessionStore = roommateSessionStore,
-                    themeMode = themeMode,
-                    onChangeThemeMode = onChangeThemeMode
+    } else {
+        var showEmailAuthPage by remember { mutableStateOf(false) }
+        AnimatedContent(
+            targetState = showEmailAuthPage,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(200)).togetherWith(fadeOut(animationSpec = tween(160)))
+            },
+            label = "auth_page_transition"
+        ) { onEmailPage ->
+            if (onEmailPage) {
+                EmailAuthScreen(
+                    onBack = { showEmailAuthPage = false },
+                    onAuthSuccess = { showEmailAuthPage = false }
                 )
-            }
-        }
-
-        else -> {
-            var showEmailAuthPage by remember { mutableStateOf(false) }
-            AnimatedContent(
-                targetState = showEmailAuthPage,
-                transitionSpec = {
-                    fadeIn(animationSpec = tween(200)).togetherWith(fadeOut(animationSpec = tween(160)))
-                },
-                label = "auth_page_transition"
-            ) { onEmailPage ->
-                if (onEmailPage) {
-                    EmailAuthScreen(
-                        onBack = { showEmailAuthPage = false },
-                        onAuthSuccess = { showEmailAuthPage = false }
-                    )
-                } else {
-                    AuthScreen(
-                        onJoinRoommateWithCode = { code, username ->
-                            joinRepository.joinRoommateWithCode(code, username).map { session ->
-                                roommateSessionStore.save(session)
-                            }
-                        },
-                        onOpenEmailSignIn = { showEmailAuthPage = true },
-                        onAuthSuccess = { /* AuthStateListener automatically transitions */ }
-                    )
-                }
+            } else {
+                AuthScreen(
+                    onOpenEmailSignIn = { showEmailAuthPage = true },
+                    onAuthSuccess = { /* AuthStateListener automatically transitions */ }
+                )
             }
         }
     }
@@ -337,6 +324,8 @@ private fun ActiveHouseholdHost(
         }
 
         is HouseholdUiState.NeedsOnboarding -> {
+            val emailLabel = (session as? ActiveSession.Homeowner)?.email.orEmpty()
+                .ifBlank { current.userProfile?.email.orEmpty() }
             Scaffold(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 contentWindowInsets = WindowInsets.safeDrawing
@@ -344,8 +333,10 @@ private fun ActiveHouseholdHost(
                 Box(modifier = Modifier.padding(innerPadding)) {
                     HouseholdOnboardingScreen(
                         userName = current.userProfile?.displayName ?: session.displayName,
+                        userEmail = emailLabel,
                         isBusy = isBusy,
                         onCreateHousehold = householdViewModel::createHousehold,
+                        onJoinHousehold = householdViewModel::joinHousehold,
                         onSignOut = performExitSession
                     )
                 }
@@ -554,7 +545,7 @@ private fun ActiveHouseholdHost(
                                         onToggleNotifications = householdViewModel::setNotificationsEnabled,
                                         onShareInviteCode = { code ->
                                             val directLink = WebAppLinkStore.buildInviteUrl(code)
-                                            val shareText = "Join our ${current.household.name} expense ledger on RoomLedger! No sign-up needed—enter Homeowner Code: $code and your username.\n\nOn iPhone or Desktop? Open the Web App directly:\n$directLink"
+                                            val shareText = "Join our ${current.household.name} expense ledger on RoomLedger! Sign in with Google (Gmail) or Email and enter Homeowner Code: $code.\n\nOn iPhone or Desktop? Open the Web App directly:\n$directLink"
                                             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                                 type = "text/plain"
                                                 putExtra(Intent.EXTRA_TEXT, shareText)
@@ -572,6 +563,15 @@ private fun ActiveHouseholdHost(
                                             }
                                         },
                                         onOpenWebApp = openWebAppUrl,
+                                        onSendPasswordReset = {
+                                            val email = current.userProfile.email
+                                            sendPasswordReset(
+                                                email = email,
+                                                onSent = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                                onError = { err -> scope.launch { snackbarHostState.showSnackbar(err) } },
+                                                scope = scope
+                                            )
+                                        },
                                         onExitSession = performExitSession,
                                         onLeaveHousePermanently = householdViewModel::leaveOrDeleteHouseholdPermanently
                                     )
@@ -650,6 +650,15 @@ private fun ActiveHouseholdHost(
                             navigateTab(TopDestination.ROOM)
                         },
                         onToggleNotifications = householdViewModel::setNotificationsEnabled,
+                        onSendPasswordReset = {
+                            val email = current.userProfile.email
+                            sendPasswordReset(
+                                email = email,
+                                onSent = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                onError = { err -> scope.launch { snackbarHostState.showSnackbar(err) } },
+                                scope = scope
+                            )
+                        },
                         onExitSession = {
                             showSettingsSheet = false
                             performExitSession()

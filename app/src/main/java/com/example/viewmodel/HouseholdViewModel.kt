@@ -44,12 +44,16 @@ sealed interface ActiveSession {
     val actorId: String
     val displayName: String
     val isHomeowner: Boolean
+    val authProviderLabel: String
+    val isEmailPasswordAccount: Boolean
 
     data class Homeowner(
         val uid: String,
         override val displayName: String,
         val email: String,
-        val photoUrl: String?
+        val photoUrl: String?,
+        override val authProviderLabel: String = "Google (Gmail)",
+        override val isEmailPasswordAccount: Boolean = false
     ) : ActiveSession {
         override val actorId: String get() = uid
         override val isHomeowner: Boolean get() = true
@@ -61,6 +65,8 @@ sealed interface ActiveSession {
         override val actorId: String get() = session.memberId
         override val displayName: String get() = session.username
         override val isHomeowner: Boolean get() = false
+        override val authProviderLabel: String get() = "Google (Gmail)"
+        override val isEmailPasswordAccount: Boolean get() = false
     }
 }
 
@@ -70,6 +76,8 @@ sealed interface HouseholdUiState {
     data class Ready(
         val isHomeowner: Boolean,
         val userProfile: UserProfile,
+        val authProviderLabel: String,
+        val isEmailPasswordAccount: Boolean,
         val household: Household,
         val currentMemberId: String,
         val selectedMonthKey: String,
@@ -119,6 +127,7 @@ class HouseholdViewModel(
     private val notifiedNudgeIds = mutableSetOf<String>()
     private val autoPostedKeys = mutableSetOf<String>()
     private val seededDefaultBillsHouseholds = mutableSetOf<String>()
+    private val clearedStaleHouseholdIds = mutableSetOf<String>()
 
     init {
         if (activeSession is ActiveSession.Homeowner) {
@@ -192,85 +201,83 @@ class HouseholdViewModel(
         currentUid: String?,
         accessCode: String?,
         fixedMemberId: String?
-    ): Flow<HouseholdUiState> = combine(
-        repository.observeHousehold(householdId),
-        repository.observeExpenses(householdId, currentUid, accessCode),
-        repository.observeSettlements(householdId, currentUid, accessCode),
-        repository.observeRecurringBills(householdId, currentUid, accessCode),
-        repository.observePaymentNudges(householdId, currentUid, accessCode),
-        _selectedMonthKey
-    ) { values ->
-        val household = values[0] as Household?
-        @Suppress("UNCHECKED_CAST")
-        val expenses = values[1] as List<Expense>
-        @Suppress("UNCHECKED_CAST")
-        val settlements = values[2] as List<Settlement>
-        @Suppress("UNCHECKED_CAST")
-        val bills = values[3] as List<RecurringBill>
-        @Suppress("UNCHECKED_CAST")
-        val nudges = values[4] as List<PaymentNudge>
-        val monthKey = values[5] as String
-
-        if (household == null) {
-            if (activeSession.isHomeowner) {
-                HouseholdUiState.NeedsOnboarding(profile)
-            } else {
-                HouseholdUiState.Error("This household was deleted or is no longer available. Ask your homeowner for a fresh code.")
+    ): Flow<HouseholdUiState> = repository.observeHousehold(householdId).flatMapLatest { household ->
+        val uid = currentUid ?: activeSession.actorId
+        if (household == null || uid !in household.memberUids) {
+            if (clearedStaleHouseholdIds.add(householdId)) {
+                viewModelScope.launch {
+                    repository.clearUserHouseholdId(uid)
+                }
+                if (household != null) {
+                    _snackbarEvents.tryEmit("You are no longer a member of ${household.name}.")
+                }
             }
-        } else if (!activeSession.isHomeowner && fixedMemberId != null && fixedMemberId !in household.members) {
-            HouseholdUiState.Error("You are no longer a member of ${household.name}. You were removed or left permanently.")
+            flowOf<HouseholdUiState>(HouseholdUiState.NeedsOnboarding(profile))
         } else {
-            val currentMonth = MonthlyLedgerCalculator.currentMonthKey()
-            val availableMonthKeys = buildSet {
-                add(currentMonth)
-                expenses.forEach { exp ->
-                    if (MONTH_KEY_REGEX.matches(exp.monthKey)) add(exp.monthKey)
-                }
-                settlements.forEach { s ->
-                    if (MONTH_KEY_REGEX.matches(s.monthKey)) add(s.monthKey)
-                }
-            }.sorted()
+            clearedStaleHouseholdIds.remove(householdId)
+            combine(
+                repository.observeExpenses(householdId, currentUid, accessCode),
+                repository.observeSettlements(householdId, currentUid, accessCode),
+                repository.observeRecurringBills(householdId, currentUid, accessCode),
+                repository.observePaymentNudges(householdId, currentUid, accessCode),
+                _selectedMonthKey
+            ) { expenses, settlements, bills, nudges, monthKey ->
+                val currentMonth = MonthlyLedgerCalculator.currentMonthKey()
+                val availableMonthKeys = buildSet {
+                    add(currentMonth)
+                    expenses.forEach { exp ->
+                        if (MONTH_KEY_REGEX.matches(exp.monthKey)) add(exp.monthKey)
+                    }
+                    settlements.forEach { s ->
+                        if (MONTH_KEY_REGEX.matches(s.monthKey)) add(s.monthKey)
+                    }
+                }.sorted()
 
-            val effectiveMonthKey = if (monthKey in availableMonthKeys) monthKey else currentMonth
-            val selectedIndex = availableMonthKeys.indexOf(effectiveMonthKey)
+                val effectiveMonthKey = if (monthKey in availableMonthKeys) monthKey else currentMonth
+                val selectedIndex = availableMonthKeys.indexOf(effectiveMonthKey)
 
-            val currentMemberId = fixedMemberId ?: household.memberIdForUid(activeSession.actorId)
-            val summary = MonthlyLedgerCalculator.calculateMonthlySheet(
-                household = household,
-                allExpenses = expenses,
-                allSettlements = settlements,
-                selectedMonthKey = effectiveMonthKey
-            )
-            val activeNudges = nudges
-                .filter { !it.acknowledged }
-                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+                val currentMemberId = fixedMemberId ?: household.memberIdForUid(uid)
+                val isOwner = household.createdByUid == currentMemberId
+                val summary = MonthlyLedgerCalculator.calculateMonthlySheet(
+                    household = household,
+                    allExpenses = expenses,
+                    allSettlements = settlements,
+                    selectedMonthKey = effectiveMonthKey
+                )
+                val activeNudges = nudges
+                    .filter { !it.acknowledged }
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
 
-            handleSideEffects(
-                profile = profile,
-                household = household,
-                currentMemberId = currentMemberId,
-                summary = summary,
-                expenses = expenses,
-                settlements = settlements,
-                bills = bills,
-                activeNudges = activeNudges
-            )
+                handleSideEffects(
+                    profile = profile,
+                    household = household,
+                    currentMemberId = currentMemberId,
+                    isOwner = isOwner,
+                    summary = summary,
+                    expenses = expenses,
+                    settlements = settlements,
+                    bills = bills,
+                    activeNudges = activeNudges
+                )
 
-            HouseholdUiState.Ready(
-                isHomeowner = activeSession.isHomeowner,
-                userProfile = profile,
-                household = household,
-                currentMemberId = currentMemberId,
-                selectedMonthKey = effectiveMonthKey,
-                availableMonthKeys = availableMonthKeys,
-                canGoPreviousMonth = selectedIndex > 0,
-                canGoNextMonth = selectedIndex in 0 until availableMonthKeys.lastIndex,
-                summary = summary,
-                allExpenses = expenses,
-                allSettlements = settlements,
-                recurringBills = bills.sortedBy { it.dueDayOfMonth },
-                activeNudges = activeNudges
-            )
+                HouseholdUiState.Ready(
+                    isHomeowner = isOwner,
+                    userProfile = profile,
+                    authProviderLabel = activeSession.authProviderLabel,
+                    isEmailPasswordAccount = activeSession.isEmailPasswordAccount,
+                    household = household,
+                    currentMemberId = currentMemberId,
+                    selectedMonthKey = effectiveMonthKey,
+                    availableMonthKeys = availableMonthKeys,
+                    canGoPreviousMonth = selectedIndex > 0,
+                    canGoNextMonth = selectedIndex in 0 until availableMonthKeys.lastIndex,
+                    summary = summary,
+                    allExpenses = expenses,
+                    allSettlements = settlements,
+                    recurringBills = bills.sortedBy { it.dueDayOfMonth },
+                    activeNudges = activeNudges
+                )
+            }
         }
     }
 
@@ -278,6 +285,7 @@ class HouseholdViewModel(
         profile: UserProfile,
         household: Household,
         currentMemberId: String,
+        isOwner: Boolean,
         summary: MonthlySheetSummary,
         expenses: List<Expense>,
         settlements: List<Settlement>,
@@ -294,7 +302,7 @@ class HouseholdViewModel(
         }
         onSyncEndOfMonthReminder(household.name, pendingText, profile.notificationsEnabled)
 
-        if (activeSession.isHomeowner) {
+        if (isOwner) {
             viewModelScope.launch {
                 repository.syncHouseholdMetadataIfNeeded(household, expenses, settlements, bills, activeNudges)
             }
@@ -387,23 +395,24 @@ class HouseholdViewModel(
             )
             _isActionBusy.value = false
             result.onSuccess {
-                _snackbarEvents.tryEmit("Home created! Share your Homeowner Code with roommates—no sign-up needed for them.")
+                _snackbarEvents.tryEmit("Home created! Share your Homeowner Code with roommates so they can sign in and join.")
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Failed to create household.")
             }
         }
     }
 
-    fun joinHousehold(code: String) {
+    fun joinHousehold(code: String, preferredName: String = "") {
         viewModelScope.launch {
             _isActionBusy.value = true
+            val resolvedName = preferredName.trim().ifBlank { activeSession.displayName }.ifBlank { "Roommate" }
             val result = repository.joinHouseholdByCode(
                 rawCode = code,
-                joinerName = activeSession.displayName.ifBlank { "Roommate" }
+                joinerName = resolvedName
             )
             _isActionBusy.value = false
             result.onSuccess {
-                _snackbarEvents.tryEmit("Joined household successfully!")
+                _snackbarEvents.tryEmit("Joined household securely!")
             }.onFailure { err ->
                 _snackbarEvents.tryEmit(err.localizedMessage ?: "Could not join household.")
             }
@@ -468,17 +477,13 @@ class HouseholdViewModel(
             )
             _isActionBusy.value = false
             res.onSuccess {
-                if (!ready.isHomeowner) {
-                    roommateSessionStore.clear()
-                } else {
-                    _snackbarEvents.tryEmit(
-                        if (isDeletingHouse) {
-                            "Deleted '$houseName' permanently."
-                        } else {
-                            "Left '$houseName' permanently."
-                        }
-                    )
-                }
+                _snackbarEvents.tryEmit(
+                    if (isDeletingHouse) {
+                        "Deleted '$houseName' permanently."
+                    } else {
+                        "Left '$houseName' permanently."
+                    }
+                )
             }.onFailure {
                 _snackbarEvents.tryEmit(it.localizedMessage ?: "Could not complete request.")
             }
