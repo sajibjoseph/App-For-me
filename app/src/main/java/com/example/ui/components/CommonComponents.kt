@@ -37,12 +37,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ExpenseCategory
-import com.example.ui.theme.Amber600
-import com.example.ui.theme.Emerald600
+import com.example.ui.theme.Charcoal600
+import com.example.ui.theme.Charcoal700
+import com.example.ui.theme.Charcoal800
+import com.example.ui.theme.Obsidian900
 import com.example.ui.theme.RoomLedgerThemeTokens
-import com.example.ui.theme.Sky600
+import com.example.ui.theme.Slate100
+import com.example.ui.theme.Slate200
+import com.example.ui.theme.Slate300
+import com.example.ui.theme.Slate400
+import com.example.ui.theme.Slate500
 import com.example.ui.theme.Slate600
-import com.example.ui.theme.Violet600
 
 fun categoryIcon(category: ExpenseCategory): ImageVector = when (category) {
     ExpenseCategory.HOUSE_RENT -> Icons.Rounded.Home
@@ -52,12 +57,26 @@ fun categoryIcon(category: ExpenseCategory): ImageVector = when (category) {
     ExpenseCategory.OTHER -> Icons.Rounded.ReceiptLong
 }
 
-fun categoryAccentColor(category: ExpenseCategory): Color = when (category) {
-    ExpenseCategory.HOUSE_RENT -> Emerald600
-    ExpenseCategory.ELECTRICITY -> Amber600
-    ExpenseCategory.INTERNET -> Sky600
-    ExpenseCategory.FOOD_GROCERIES -> Violet600
-    ExpenseCategory.OTHER -> Slate600
+@Composable
+fun categoryAccentColor(category: ExpenseCategory): Color {
+    val isDark = RoomLedgerThemeTokens.extended.isDark
+    return if (isDark) {
+        when (category) {
+            ExpenseCategory.HOUSE_RENT -> Slate100
+            ExpenseCategory.ELECTRICITY -> Slate200
+            ExpenseCategory.INTERNET -> Slate300
+            ExpenseCategory.FOOD_GROCERIES -> Slate200
+            ExpenseCategory.OTHER -> Slate400
+        }
+    } else {
+        when (category) {
+            ExpenseCategory.HOUSE_RENT -> Obsidian900
+            ExpenseCategory.ELECTRICITY -> Charcoal700
+            ExpenseCategory.INTERNET -> Charcoal600
+            ExpenseCategory.FOOD_GROCERIES -> Charcoal800
+            ExpenseCategory.OTHER -> Slate500
+        }
+    }
 }
 
 @Composable
@@ -91,7 +110,7 @@ fun ledgerChoiceChipBorder(
     selectedBorderWidth = 1.5.dp
 )
 
-fun parseHexColor(hex: String, fallback: Color = Emerald600): Color {
+fun parseHexColor(hex: String, fallback: Color = Charcoal700): Color {
     return try {
         val clean = hex.removePrefix("#")
         val colorInt = clean.toLong(16)
@@ -105,6 +124,15 @@ fun parseHexColor(hex: String, fallback: Color = Emerald600): Color {
     }
 }
 
+private val MONOCHROME_AVATAR_TONES = listOf(
+    Obsidian900,
+    Charcoal800,
+    Charcoal700,
+    Charcoal600,
+    Slate600,
+    Slate500
+)
+
 @Composable
 fun MemberAvatar(
     name: String,
@@ -112,8 +140,15 @@ fun MemberAvatar(
     size: Dp = 36.dp,
     modifier: Modifier = Modifier
 ) {
-    val baseColor = remember(colorHex) { parseHexColor(colorHex) }
-    val lightColor = remember(baseColor) { lerp(baseColor, Color.White, 0.24f) }
+    val isDark = RoomLedgerThemeTokens.extended.isDark
+    val seed = remember(name, colorHex) {
+        val clean = name.trim().lowercase().ifEmpty { colorHex }
+        (clean.hashCode() and 0x7FFFFFFF) % MONOCHROME_AVATAR_TONES.size
+    }
+    val baseColor = MONOCHROME_AVATAR_TONES[seed]
+    val topColor = remember(baseColor, isDark) {
+        lerp(baseColor, Color.White, if (isDark) 0.22f else 0.16f)
+    }
     val initial = name.trim().firstOrNull()?.uppercase() ?: "R"
     Box(
         modifier = modifier
@@ -121,10 +156,14 @@ fun MemberAvatar(
             .clip(CircleShape)
             .background(
                 Brush.linearGradient(
-                    colors = listOf(lightColor, baseColor)
+                    colors = listOf(topColor, baseColor)
                 )
             )
-            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+            .border(
+                width = 1.dp,
+                color = if (isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.08f),
+                shape = CircleShape
+            ),
         contentAlignment = Alignment.Center
     ) {
         Text(

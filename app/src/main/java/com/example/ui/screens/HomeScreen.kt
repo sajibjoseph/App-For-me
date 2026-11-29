@@ -105,11 +105,15 @@ import com.example.ui.components.MemberAvatar
 import com.example.ui.components.categoryAccentColor
 import com.example.ui.components.ledgerChoiceChipBorder
 import com.example.ui.components.ledgerChoiceChipColors
+import com.example.ui.theme.Coral400
+import com.example.ui.theme.Emerald400
 import com.example.ui.theme.MonoAmountCompact
 import com.example.ui.theme.MonoAmountHero
 import com.example.ui.theme.MonoAmountLarge
 import com.example.ui.theme.MonoAmountMedium
 import com.example.ui.theme.RoomLedgerThemeTokens
+import com.example.ui.theme.Slate200
+import com.example.ui.theme.Slate300
 import com.example.viewmodel.HouseholdUiState
 import com.example.viewmodel.ReceiptViewerState
 import java.util.Locale
@@ -180,16 +184,17 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                val headerExtended = RoomLedgerThemeTokens.extended
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                        color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            color = headerExtended.cardBorder.copy(alpha = if (headerExtended.isDark) 0.85f else 0.75f)
                         )
                     ) {
                         IconButton(
@@ -199,7 +204,7 @@ fun HomeScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Share,
                                 contentDescription = "Share monthly sheet",
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -208,7 +213,7 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            color = headerExtended.cardBorder.copy(alpha = if (headerExtended.isDark) 0.85f else 0.75f)
                         )
                     ) {
                         IconButton(
@@ -509,12 +514,12 @@ private fun PerPersonBalanceCardsRow(
             val badgeBg = when {
                 isCreditor -> extended.positiveContainer
                 isDebtor -> extended.negativeContainer
-                else -> extended.positiveContainer
+                else -> MaterialTheme.colorScheme.surfaceVariant
             }
             val badgeFg = when {
                 isCreditor -> extended.positive
                 isDebtor -> extended.negative
-                else -> extended.positive
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             val statusLabel = when {
                 isCreditor -> "Owed ${MonthlyLedgerCalculator.formatMoney(-row.thisMonthPendingCents, currencySymbol)}"
@@ -965,9 +970,9 @@ private fun NetPositionHeroCard(
         else -> "You're all settled up"
     }
     val statusColor = when {
-        myPendingCents < 0L -> Color(0xFF6EE7B7)
-        myPendingCents > 0L -> Color(0xFFFDA4AF)
-        else -> Color(0xFFA7F3D0)
+        myPendingCents < 0L -> Emerald400
+        myPendingCents > 0L -> Coral400
+        else -> Slate200
     }
     val roleLabel = if (isHomeowner) "Owner · $myName" else myName
 
@@ -977,8 +982,8 @@ private fun NetPositionHeroCard(
             .shadow(
                 elevation = if (extended.isDark) 6.dp else 14.dp,
                 shape = heroShape,
-                ambientColor = extended.heroEnd.copy(alpha = 0.35f),
-                spotColor = extended.heroStart.copy(alpha = 0.30f)
+                ambientColor = extended.heroEnd.copy(alpha = 0.30f),
+                spotColor = extended.heroStart.copy(alpha = 0.28f)
             )
             .clip(heroShape)
             .background(
@@ -990,31 +995,31 @@ private fun NetPositionHeroCard(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            extended.heroGlow.copy(alpha = 0.28f),
+                            extended.heroGlow.copy(alpha = 0.16f),
                             Color.Transparent
                         ),
                         center = Offset(size.width * 0.88f, size.height * 0.14f),
-                        radius = size.width * 0.58f
+                        radius = size.width * 0.56f
                     ),
-                    radius = size.width * 0.58f,
+                    radius = size.width * 0.56f,
                     center = Offset(size.width * 0.88f, size.height * 0.14f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            extended.heroGlow.copy(alpha = 0.14f),
+                            extended.heroGlow.copy(alpha = 0.08f),
                             Color.Transparent
                         ),
                         center = Offset(size.width * 0.12f, size.height * 0.92f),
-                        radius = size.width * 0.45f
+                        radius = size.width * 0.44f
                     ),
-                    radius = size.width * 0.45f,
+                    radius = size.width * 0.44f,
                     center = Offset(size.width * 0.12f, size.height * 0.92f)
                 )
             }
             .border(
                 width = 1.dp,
-                color = Color.White.copy(alpha = 0.14f),
+                color = Color.White.copy(alpha = 0.12f),
                 shape = heroShape
             )
             .padding(20.dp)
@@ -1031,10 +1036,10 @@ private fun NetPositionHeroCard(
                     Text(
                         text = "YOUR MONTHLY SPENDING",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFFA7F3D0)
+                        color = Slate300
                     )
                     Surface(
-                        color = Color.White.copy(alpha = 0.13f),
+                        color = Color.White.copy(alpha = 0.11f),
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
                     ) {
@@ -1065,9 +1070,9 @@ private fun NetPositionHeroCard(
                     )
                 }
 
-                // Luminous Net Standing Badge
+                // Refined Standing Pill
                 Surface(
-                    color = Color.White.copy(alpha = 0.12f),
+                    color = Color.White.copy(alpha = 0.09f),
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(0.75.dp, statusColor.copy(alpha = 0.28f))
                 ) {
@@ -1091,11 +1096,11 @@ private fun NetPositionHeroCard(
                 }
             }
 
-            // Bottom Frosted Glass Strip: Total Household Spend -> Per Person Avg -> Entries
+            // Bottom Frosted Obsidian Strip: Total Household Spend -> Per Person Avg -> Entries
             Surface(
-                color = Color.White.copy(alpha = 0.10f),
+                color = Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1112,7 +1117,7 @@ private fun NetPositionHeroCard(
                         Text(
                             text = "Total Spend",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFCBD5E1)
+                            color = Slate300
                         )
                         AnimatedContent(
                             targetState = totalCents,
@@ -1134,7 +1139,7 @@ private fun NetPositionHeroCard(
                         modifier = Modifier
                             .width(1.dp)
                             .height(30.dp)
-                            .background(Color.White.copy(alpha = 0.16f))
+                            .background(Color.White.copy(alpha = 0.14f))
                     )
 
                     Column(
@@ -1146,7 +1151,7 @@ private fun NetPositionHeroCard(
                         Text(
                             text = "Per Person",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFCBD5E1)
+                            color = Slate300
                         )
                         Text(
                             text = MonthlyLedgerCalculator.formatMoney(perPersonCents, currencySymbol),
@@ -1161,7 +1166,7 @@ private fun NetPositionHeroCard(
                         modifier = Modifier
                             .width(1.dp)
                             .height(30.dp)
-                            .background(Color.White.copy(alpha = 0.16f))
+                            .background(Color.White.copy(alpha = 0.14f))
                     )
 
                     Column(
@@ -1174,7 +1179,7 @@ private fun NetPositionHeroCard(
                         Text(
                             text = "Entries",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFCBD5E1)
+                            color = Slate300
                         )
                         Text(
                             text = "$expenseCount",
@@ -1400,13 +1405,13 @@ private fun SuggestedSettlementsCard(
                 }
                 if (memberRows.isNotEmpty()) {
                     Surface(
-                        color = if (allClear) extended.positiveContainer else extended.warningContainer,
+                        color = if (allClear) MaterialTheme.colorScheme.surfaceVariant else extended.warningContainer,
                         shape = RoundedCornerShape(999.dp)
                     ) {
                         Text(
                             text = if (allClear) "All Clear" else "$clearCount/${memberRows.size} Clear",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (allClear) extended.positive else extended.warning,
+                            color = if (allClear) MaterialTheme.colorScheme.onSurface else extended.warning,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
@@ -1418,7 +1423,7 @@ private fun SuggestedSettlementsCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(MaterialTheme.shapes.small)
-                        .background(extended.positiveContainer)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1426,7 +1431,7 @@ private fun SuggestedSettlementsCard(
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "All settled",
-                        tint = extended.positive
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
                     Column {
                         Text(

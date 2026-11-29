@@ -25,11 +25,14 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.core.AppThemeMode
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.Household
 import com.example.data.model.RecurringBill
@@ -97,6 +101,8 @@ internal fun formatOrdinalDay(day: Int): String {
 @Composable
 fun SettingsSheetContent(
     state: HouseholdUiState.Ready,
+    themeMode: AppThemeMode,
+    onChangeThemeMode: (AppThemeMode) -> Unit,
     onUpdateHouseholdSettings: (name: String, currencySymbol: String) -> Unit,
     onUpdateRentElectricityRule: (rentIncludesElectricity: Boolean, fixedRentCents: Long, allowRoommatesRentSplit: Boolean?) -> Unit,
     onLogCombinedRentElectricity: () -> Unit,
@@ -160,10 +166,54 @@ fun SettingsSheetContent(
                     style = MaterialTheme.typography.titleLarge
                 )
                 Text(
-                    text = "Adjust room details, fixed bills, and monthly alerts",
+                    text = "Adjust theme, room details, fixed bills, and alerts",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        // 0. Theme (Single Toggle Button: Light / Dark Mode)
+        LedgerCard(modifier = Modifier.fillMaxWidth()) {
+            val nextMode = if (themeMode == AppThemeMode.LIGHT) AppThemeMode.DARK else AppThemeMode.LIGHT
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Palette,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Theme",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "Currently ${themeMode.label}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { onChangeThemeMode(nextMode) },
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("settings_theme_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (nextMode == AppThemeMode.DARK) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(nextMode.label)
+                }
             }
         }
 

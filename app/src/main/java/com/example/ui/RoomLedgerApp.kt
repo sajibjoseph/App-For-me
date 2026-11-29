@@ -1,9 +1,11 @@
 package com.example.ui
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -74,6 +76,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
+import com.example.core.AppThemeMode
 import com.example.core.RoommateSessionStore
 import com.example.core.authStateFlow
 import com.example.core.signOutSafely
@@ -85,6 +88,7 @@ import com.example.service.NotificationHelper
 import com.example.ui.screens.AddExpenseSheetContent
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BillsScreen
+import com.example.ui.screens.EmailAuthScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.HouseholdOnboardingScreen
@@ -114,7 +118,10 @@ private enum class TopDestination(
 }
 
 @Composable
-fun RoomLedgerApp() {
+fun RoomLedgerApp(
+    themeMode: AppThemeMode = AppThemeMode.LIGHT,
+    onChangeThemeMode: (AppThemeMode) -> Unit = {}
+) {
     val context = LocalContext.current
     val auth = Firebase.auth
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
@@ -133,16 +140,28 @@ fun RoomLedgerApp() {
 
     when {
         user != null -> {
+            val resolvedName = user.displayName
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.take(80)
+                ?: user.email
+                    ?.substringBefore("@")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.take(80)
+                ?: "Homeowner"
             val activeSession = ActiveSession.Homeowner(
                 uid = user.uid,
-                displayName = user.displayName ?: "Homeowner",
-                email = user.email.orEmpty(),
+                displayName = resolvedName,
+                email = user.email.orEmpty().take(160),
                 photoUrl = user.photoUrl?.toString()
             )
             key("owner_${user.uid}") {
                 ActiveHouseholdHost(
                     session = activeSession,
-                    roommateSessionStore = roommateSessionStore
+                    roommateSessionStore = roommateSessionStore,
+                    themeMode = themeMode,
+                    onChangeThemeMode = onChangeThemeMode
                 )
             }
         }
@@ -152,20 +171,39 @@ fun RoomLedgerApp() {
             key("rm_${rmSession.householdId}_${rmSession.memberId}") {
                 ActiveHouseholdHost(
                     session = activeSession,
-                    roommateSessionStore = roommateSessionStore
+                    roommateSessionStore = roommateSessionStore,
+                    themeMode = themeMode,
+                    onChangeThemeMode = onChangeThemeMode
                 )
             }
         }
 
         else -> {
-            AuthScreen(
-                onJoinRoommateWithCode = { code, username ->
-                    joinRepository.joinRoommateWithCode(code, username).map { session ->
-                        roommateSessionStore.save(session)
-                    }
+            var showEmailAuthPage by remember { mutableStateOf(false) }
+            AnimatedContent(
+                targetState = showEmailAuthPage,
+                transitionSpec = {
+                    fadeIn(animationSpec = tween(200)).togetherWith(fadeOut(animationSpec = tween(160)))
                 },
-                onAuthSuccess = { /* AuthStateListener automatically transitions */ }
-            )
+                label = "auth_page_transition"
+            ) { onEmailPage ->
+                if (onEmailPage) {
+                    EmailAuthScreen(
+                        onBack = { showEmailAuthPage = false },
+                        onAuthSuccess = { showEmailAuthPage = false }
+                    )
+                } else {
+                    AuthScreen(
+                        onJoinRoommateWithCode = { code, username ->
+                            joinRepository.joinRoommateWithCode(code, username).map { session ->
+                                roommateSessionStore.save(session)
+                            }
+                        },
+                        onOpenEmailSignIn = { showEmailAuthPage = true },
+                        onAuthSuccess = { /* AuthStateListener automatically transitions */ }
+                    )
+                }
+            }
         }
     }
 }
@@ -174,7 +212,9 @@ fun RoomLedgerApp() {
 @Composable
 private fun ActiveHouseholdHost(
     session: ActiveSession,
-    roommateSessionStore: RoommateSessionStore
+    roommateSessionStore: RoommateSessionStore,
+    themeMode: AppThemeMode,
+    onChangeThemeMode: (AppThemeMode) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -549,6 +589,8 @@ private fun ActiveHouseholdHost(
                 ) {
                     SettingsSheetContent(
                         state = current,
+                        themeMode = themeMode,
+                        onChangeThemeMode = onChangeThemeMode,
                         onUpdateHouseholdSettings = householdViewModel::updateHouseholdSettings,
                         onUpdateRentElectricityRule = householdViewModel::updateRentElectricityRule,
                         onLogCombinedRentElectricity = {

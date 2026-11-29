@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -38,31 +37,31 @@ val LocalExtendedColors = staticCompositionLocalOf {
         negativeContainer = Coral50,
         warning = Amber600,
         warningContainer = Amber50,
-        heroStart = Slate900,
-        heroMid = Emerald950,
-        heroEnd = Emerald800,
-        heroGlow = Emerald400,
+        heroStart = Obsidian900,
+        heroMid = Charcoal800,
+        heroEnd = Charcoal700,
+        heroGlow = Slate400,
         cardBorder = Slate200,
-        subtleShadow = Color(0x140F172A),
+        subtleShadow = Color(0x12090B0E),
         isDark = false
     )
 }
 
 private val LightColorScheme = lightColorScheme(
-    primary = Emerald600,
+    primary = Obsidian900,
     onPrimary = SurfaceWhite,
-    primaryContainer = Emerald100,
-    onPrimaryContainer = Emerald900,
-    secondary = Emerald700,
+    primaryContainer = Slate200,
+    onPrimaryContainer = Obsidian900,
+    secondary = Charcoal700,
     onSecondary = SurfaceWhite,
-    secondaryContainer = Emerald100,
-    onSecondaryContainer = Emerald900,
-    tertiary = Sky600,
+    secondaryContainer = Slate200,
+    onSecondaryContainer = Obsidian900,
+    tertiary = Slate600,
     onTertiary = SurfaceWhite,
     background = Slate50,
-    onBackground = Slate900,
+    onBackground = Obsidian900,
     surface = SurfaceWhite,
-    onSurface = Slate900,
+    onSurface = Obsidian900,
     surfaceVariant = Slate100,
     onSurfaceVariant = Slate600,
     outline = Slate300,
@@ -74,26 +73,26 @@ private val LightColorScheme = lightColorScheme(
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Emerald400,
-    onPrimary = Slate950,
-    primaryContainer = Color(0xFF0A4D3C),
-    onPrimaryContainer = Emerald100,
-    secondary = Emerald300,
-    onSecondary = Emerald950,
-    secondaryContainer = Color(0xFF0A4D3C),
-    onSecondaryContainer = Emerald100,
-    tertiary = Emerald300,
-    onTertiary = Slate950,
-    background = Slate950,
+    primary = Slate100,
+    onPrimary = Obsidian950,
+    primaryContainer = DarkSelectedContainer,
+    onPrimaryContainer = Slate100,
+    secondary = Slate300,
+    onSecondary = Obsidian950,
+    secondaryContainer = DarkSelectedContainer,
+    onSecondaryContainer = Slate100,
+    tertiary = Slate400,
+    onTertiary = Obsidian950,
+    background = Obsidian950,
     onBackground = Slate100,
     surface = DarkCardSurface,
     onSurface = Slate100,
     surfaceVariant = DarkCardElevated,
     onSurfaceVariant = Slate400,
-    outline = Slate700,
+    outline = Charcoal600,
     outlineVariant = DarkCardBorder,
     error = Coral400,
-    onError = Slate950,
+    onError = Obsidian950,
     errorContainer = Coral950,
     onErrorContainer = Coral400
 )
@@ -105,12 +104,12 @@ private val LightExtendedColors = RoomLedgerExtendedColors(
     negativeContainer = Coral50,
     warning = Amber600,
     warningContainer = Amber50,
-    heroStart = Slate900,
-    heroMid = Emerald950,
-    heroEnd = Emerald800,
-    heroGlow = Emerald400,
+    heroStart = Obsidian950,
+    heroMid = Charcoal850,
+    heroEnd = Charcoal700,
+    heroGlow = Slate300,
     cardBorder = Slate200,
-    subtleShadow = Color(0x140F172A),
+    subtleShadow = Color(0x14090B0E),
     isDark = false
 )
 
@@ -121,12 +120,12 @@ private val DarkExtendedColors = RoomLedgerExtendedColors(
     negativeContainer = Coral950,
     warning = Amber400,
     warningContainer = Amber950,
-    heroStart = Color(0xFF0E1A2F),
-    heroMid = Emerald950,
-    heroEnd = Emerald900,
-    heroGlow = Emerald500,
+    heroStart = Charcoal850,
+    heroMid = Charcoal800,
+    heroEnd = Charcoal700,
+    heroGlow = Slate300,
     cardBorder = DarkCardBorder,
-    subtleShadow = Color(0x33000000),
+    subtleShadow = Color(0x3D000000),
     isDark = true
 )
 
@@ -139,7 +138,7 @@ val RoomLedgerShapes = Shapes(
 
 @Composable
 fun RoomLedgerTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme

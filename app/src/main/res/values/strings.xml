@@ -11,6 +11,12 @@
     <string name="auth_headline">Split rent, groceries, and bills without spreadsheet headaches</string>
     <string name="auth_subtitle">Roommates join instantly with a Homeowner Code and username—only the homeowner needs to sign in.</string>
     <string name="auth_sign_in_google">Sign in with Google</string>
+    <string name="auth_sign_in_email">Sign in with Email</string>
+    <string name="auth_create_account">Create Account</string>
+    <string name="auth_email_label">Email Address</string>
+    <string name="auth_password_label">Password</string>
+    <string name="auth_display_name_label">Your Name</string>
+    <string name="auth_forgot_password">Forgot password?</string>
     <string name="auth_join_roommate_title">Join as Roommate</string>
     <string name="auth_homeowner_code_label">Homeowner Code</string>
     <string name="auth_username_label">Your Username</string>
