@@ -18,6 +18,7 @@ import com.example.data.model.Settlement
 import com.example.data.model.SplitType
 import com.example.data.model.UserProfile
 import com.example.domain.MonthlyLedgerCalculator
+import com.example.service.NotificationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -865,6 +866,17 @@ class HouseholdRepository(
                     )
                 )
             }
+            NotificationHelper.markLocallyCreatedExpense(expRef.id)
+            appendExpenseNudgesToBatch(
+                batch = batch,
+                hhRef = hhRef,
+                household = household,
+                actorId = resolvedActor,
+                expenseId = expRef.id,
+                paidByMemberId = paidByMemberId,
+                expenseTitle = cleanTitle,
+                totalCents = totalCents
+            )
             batch.commit().await()
             Result.success(expRef.id)
         } catch (e: CancellationException) {
@@ -872,6 +884,55 @@ class HouseholdRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
+        }
+    }
+
+    private fun appendExpenseNudgesToBatch(
+        batch: com.google.firebase.firestore.WriteBatch,
+        hhRef: com.google.firebase.firestore.DocumentReference,
+        household: Household,
+        actorId: String,
+        expenseId: String,
+        paidByMemberId: String,
+        expenseTitle: String,
+        totalCents: Long
+    ) {
+        val payerName = household.memberName(paidByMemberId)
+        val cleanTitle = expenseTitle.trim().take(90).ifEmpty { "Expense" }
+        val formattedTotal = MonthlyLedgerCalculator.formatMoney(totalCents, household.currencySymbol)
+        val message = "$payerName added $cleanTitle ($formattedTotal)".take(240)
+        val safeAmountCents = totalCents.coerceIn(1L, 100_000_000L)
+
+        household.members.forEach { (targetMemberId, memberProfile) ->
+            val targetUid = (memberProfile.linkedUid.takeIf { it.isNotBlank() } ?: targetMemberId).take(128)
+            if (targetMemberId != actorId && targetUid != actorId) {
+                val fromMemberId = if (paidByMemberId.isNotBlank() && paidByMemberId != targetMemberId) {
+                    paidByMemberId
+                } else {
+                    actorId
+                }
+                if (fromMemberId.isNotBlank() && fromMemberId != targetMemberId) {
+                    val rawNudgeId = "exp_nudge_${expenseId}_$targetMemberId"
+                        .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                        .take(120)
+                    val nudgeRef = hhRef.collection("paymentNudges").document(rawNudgeId)
+                    batch.set(
+                        nudgeRef,
+                        mapOf(
+                            "fromMemberId" to fromMemberId.take(128),
+                            "toMemberId" to targetMemberId.take(128),
+                            "toUid" to targetUid,
+                            "amountCents" to safeAmountCents,
+                            "message" to message,
+                            "acknowledged" to false,
+                            "accessCode" to household.inviteCode,
+                            "memberUids" to household.memberUids,
+                            "createdByUid" to actorId,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -1023,6 +1084,20 @@ class HouseholdRepository(
                 )
             }
 
+            if (receiptTargetDocId.isNotBlank()) {
+                NotificationHelper.markLocallyCreatedExpense(receiptTargetDocId)
+            }
+            NotificationHelper.markLocallyCreatedExpense(elecRef.id)
+            appendExpenseNudgesToBatch(
+                batch = batch,
+                hhRef = hhRef,
+                household = household,
+                actorId = resolvedActor,
+                expenseId = elecRef.id,
+                paidByMemberId = paidByMemberId,
+                expenseTitle = if (!rentAlreadyLoggedThisMonth) "House Rent & Room Electricity" else "Room Electricity",
+                totalCents = if (!rentAlreadyLoggedThisMonth) totalCents else electricityCents
+            )
             batch.commit().await()
             Result.success(
                 CombinedRentSaveResult(

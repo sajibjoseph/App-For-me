@@ -98,7 +98,8 @@ fun RoomScreen(
     onOpenWebApp: (String) -> Unit,
     onSendPasswordReset: () -> Unit,
     onExitSession: () -> Unit,
-    onLeaveHousePermanently: () -> Unit
+    onLeaveHousePermanently: () -> Unit,
+    onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -111,10 +112,21 @@ fun RoomScreen(
     var showEditHouseholdDialog by remember { mutableStateOf(false) }
     var showPermanentLeaveDialog by remember { mutableStateOf(false) }
 
+    var hasNotifPermission by remember {
+        mutableStateOf(NotificationHelper.hasNotificationPermission(context))
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasNotifPermission = NotificationHelper.hasNotificationPermission(context)
         onToggleNotifications(granted)
+        if (granted) {
+            NotificationHelper.ensureChannels(context)
+            onShowMessage("Android expense notifications enabled!")
+        } else {
+            onShowMessage("Enable notifications in Android Settings to receive alerts.")
+        }
     }
 
     LazyColumn(
@@ -290,45 +302,117 @@ fun RoomScreen(
             }
         }
 
-        // End-of-Month Payment Notification Card
+        // Expense & Payment Notifications Card
         item {
+            val extended = RoomLedgerThemeTokens.extended
+            val isNotifActive = state.userProfile.notificationsEnabled && hasNotifPermission
+            val needsPermission = state.userProfile.notificationsEnabled && !hasNotifPermission
+
             LedgerCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Notifications,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "End-of-Month Payment Reminder",
-                            style = MaterialTheme.typography.titleSmall
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Notifications,
+                            contentDescription = null,
+                            tint = if (isNotifActive) extended.positive else MaterialTheme.colorScheme.primary
                         )
-                        Text(
-                            text = "Sends one automatic settlement alert on the last day of each month (never nags mid-month).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Expense & Payment Alerts",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (needsPermission) {
+                                    "Android notification permission is blocked or not granted yet."
+                                } else {
+                                    "Pops instant Android heads-up alerts when a roommate adds an expense, plus month-end settlement reminders."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (needsPermission) extended.negative else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.userProfile.notificationsEnabled,
+                            onCheckedChange = { wantEnabled ->
+                                hasNotifPermission = NotificationHelper.hasNotificationPermission(context)
+                                if (wantEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !NotificationHelper.hasRuntimeNotificationPermission(context)
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onToggleNotifications(wantEnabled)
+                                }
+                            },
+                            modifier = Modifier.testTag("notifications_switch")
                         )
                     }
-                    Switch(
-                        checked = state.userProfile.notificationsEnabled,
-                        onCheckedChange = { wantEnabled ->
-                            if (wantEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !NotificationHelper.hasNotificationPermission(context)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (needsPermission) {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !NotificationHelper.hasRuntimeNotificationPermission(context)
+                                    ) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        NotificationHelper.openAppNotificationSettings(context)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("allow_notifications_button"),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                onToggleNotifications(wantEnabled)
+                                Text("Allow Alerts")
                             }
-                        },
-                        modifier = Modifier.testTag("notifications_switch")
-                    )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                hasNotifPermission = NotificationHelper.hasNotificationPermission(context)
+                                if (!hasNotifPermission) {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !NotificationHelper.hasRuntimeNotificationPermission(context)
+                                    ) {
+                                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        NotificationHelper.openAppNotificationSettings(context)
+                                        onShowMessage("Turn on notifications for RoomLedger in Android Settings.")
+                                    }
+                                } else {
+                                    val posted = NotificationHelper.showPaymentNotification(
+                                        context = context,
+                                        notificationId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt(),
+                                        title = "${state.userProfile.displayName} added Grocery Shopping",
+                                        body = "Total: ${state.household.currencySymbol}22.00",
+                                        isPaymentReminder = false
+                                    )
+                                    onShowMessage(
+                                        if (posted) "Test notification sent!"
+                                        else "Notifications are blocked by Android Settings."
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("test_notification_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Test Notification")
+                        }
+                    }
                 }
             }
         }

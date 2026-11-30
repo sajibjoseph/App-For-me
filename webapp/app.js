@@ -66,6 +66,8 @@ const state = {
   expenses: [],
   settlements: [],
   recurringBills: [],
+  paymentNudges: [],
+  liveExpenseAlerts: [],
   selectedMonthKey: currentMonthKey(),
   activeTab: "sheet", // "sheet" | "history" | "bills" | "room"
   historySearch: "",
@@ -85,6 +87,9 @@ let db = null;
 let unsubscribers = [];
 let subUnsubscribers = [];
 let activeCameraStream = null;
+const notifiedExpenseIds = new Set();
+const notifiedWebNudgeIds = new Set();
+const locallyCreatedExpenseIds = new Set();
 
 function stopActiveCamera() {
   if (activeCameraStream) {
@@ -346,9 +351,159 @@ function clearSubscriptions() {
   unsubscribers = [];
 }
 
+function getBrowserNotificationPermission() {
+  if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+  return window.Notification.permission;
+}
+
+async function requestBrowserNotificationPermission() {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    showToast("Browser notifications are not supported on this device.");
+    return "unsupported";
+  }
+  try {
+    const result = await window.Notification.requestPermission();
+    if (result === "granted") {
+      showToast("Firebase expense notifications enabled!");
+    } else if (result === "denied") {
+      showToast("Browser notifications are blocked in site settings.");
+    }
+    render();
+    return result;
+  } catch {
+    return window.Notification.permission;
+  }
+}
+
+function dismissLiveExpenseAlert(alertId) {
+  state.liveExpenseAlerts = state.liveExpenseAlerts.filter((a) => a.id !== alertId);
+  render();
+}
+
+function triggerIncomingExpenseNotification({ id, payerName, title, totalFormatted }) {
+  const safePayer = (payerName || "Roommate").trim();
+  const safeTitle = (title || "Expense").trim();
+  const safeTotal = (totalFormatted || "$0.00").trim();
+
+  // 1. Push to in-app live Firebase popup banner stack (Payer name, expense title, and total amount only)
+  state.liveExpenseAlerts = [
+    {
+      id,
+      payerName: safePayer,
+      title: safeTitle,
+      totalFormatted: safeTotal
+    },
+    ...state.liveExpenseAlerts.filter((a) => a.id !== id)
+  ].slice(0, 4);
+
+  showToast(`${safePayer} added ${safeTitle} · ${safeTotal}`);
+
+  // 2. Fire native Browser / OS Notification if permitted and user has notifications enabled
+  const userNotifsEnabled = state.userProfile?.notificationsEnabled !== false;
+  if (userNotifsEnabled && getBrowserNotificationPermission() === "granted") {
+    try {
+      const notif = new window.Notification(`${safePayer} added ${safeTitle}`, {
+        body: `Total: ${safeTotal}`,
+        tag: `roomledger-expense-${id}`
+      });
+      notif.onclick = () => {
+        try { window.focus(); } catch { /* ignore */ }
+        notif.close();
+      };
+    } catch {
+      // Ignore environments where Notification constructor is restricted
+    }
+  }
+}
+
+function appendExpenseNudgesToBatch(
+  batch,
+  hh,
+  actorId,
+  expenseId,
+  paidByMemberId,
+  expenseTitle,
+  totalCents,
+  excludeCreatorUid = actorId
+) {
+  if (!hh || !hh.id || !hh.members || !actorId) return 0;
+  const sym = hh.currencySymbol || "$";
+  const payerName = memberName(hh, paidByMemberId);
+  const cleanTitle = String(expenseTitle || "Expense").trim().slice(0, 90) || "Expense";
+  const formattedTotal = formatMoney(totalCents, sym);
+  // Message strictly includes Payer name, expense title, and total amount only
+  const message = `${payerName} added ${cleanTitle} (${formattedTotal})`.slice(0, 240);
+  const safeAmountCents = Math.max(1, Math.min(100000000, Math.round(Number(totalCents) || 1)));
+  const memberUids = Array.isArray(hh.memberUids) ? hh.memberUids : [actorId];
+
+  // Auto-acknowledge older expense nudges sent by this actor so only the newest alert banner stays active
+  for (const oldNudge of state.paymentNudges) {
+    if (
+      !oldNudge.acknowledged &&
+      oldNudge.createdByUid === actorId &&
+      String(oldNudge.id || "").startsWith("exp_nudge_")
+    ) {
+      batch.update(doc(db, "households", hh.id, "paymentNudges", oldNudge.id), {
+        acknowledged: true
+      });
+    }
+  }
+
+  let writtenCount = 0;
+  for (const [targetMemberId, memberProfile] of Object.entries(hh.members)) {
+    const targetUid = String(memberProfile?.linkedUid || targetMemberId).slice(0, 128);
+    // Do not send a notification to the user who logged or relayed the expense
+    if (
+      targetMemberId === actorId ||
+      targetUid === actorId ||
+      targetMemberId === excludeCreatorUid ||
+      targetUid === excludeCreatorUid
+    ) {
+      continue;
+    }
+
+    // Firestore rule requires fromMemberId != toMemberId
+    const fromMemberId = paidByMemberId && paidByMemberId !== targetMemberId ? paidByMemberId : (excludeCreatorUid || actorId);
+    if (!fromMemberId || fromMemberId === targetMemberId) continue;
+
+    const rawNudgeId = `exp_nudge_${expenseId}_${targetMemberId}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+    if (state.paymentNudges.some((n) => n.id === rawNudgeId)) continue;
+
+    const nudgeRef = doc(db, "households", hh.id, "paymentNudges", rawNudgeId);
+    batch.set(nudgeRef, {
+      fromMemberId: String(fromMemberId).slice(0, 128),
+      toMemberId: String(targetMemberId).slice(0, 128),
+      toUid: targetUid,
+      amountCents: safeAmountCents,
+      message,
+      acknowledged: false,
+      accessCode: hh.inviteCode,
+      memberUids,
+      createdByUid: actorId,
+      createdAt: serverTimestamp()
+    });
+    writtenCount++;
+  }
+  return writtenCount;
+}
+
+async function acknowledgeNudgeWeb(nudgeId) {
+  const hh = state.household;
+  if (!hh || !nudgeId) return;
+  try {
+    await updateDoc(doc(db, "households", hh.id, "paymentNudges", nudgeId), {
+      acknowledged: true
+    });
+  } catch (err) {
+    console.warn("Could not acknowledge nudge:", err.message);
+  }
+}
+
 function subscribeHouseholdData(householdId, uid) {
   clearSubListeners();
   let subAttachedForHousehold = null;
+  let expensesBaselineLoaded = false;
+  let nudgesBaselineLoaded = false;
 
   const hhRef = doc(db, "households", householdId);
   const hhUnsub = onSnapshot(
@@ -361,6 +516,8 @@ function subscribeHouseholdData(householdId, uid) {
         state.expenses = [];
         state.settlements = [];
         state.recurringBills = [];
+        state.paymentNudges = [];
+        state.liveExpenseAlerts = [];
         updateDoc(doc(db, "users", uid), { householdId: null, updatedAt: serverTimestamp() }).catch(() => {});
         showToast("This household was deleted or is no longer available.");
         render();
@@ -375,6 +532,8 @@ function subscribeHouseholdData(householdId, uid) {
         state.expenses = [];
         state.settlements = [];
         state.recurringBills = [];
+        state.paymentNudges = [];
+        state.liveExpenseAlerts = [];
         updateDoc(doc(db, "users", uid), { householdId: null, updatedAt: serverTimestamp() }).catch(() => {});
         showToast(`You are no longer a member of ${hh.name}.`);
         render();
@@ -385,13 +544,20 @@ function subscribeHouseholdData(householdId, uid) {
       if (subAttachedForHousehold !== householdId) {
         clearSubListeners();
         subAttachedForHousehold = householdId;
-        const watchSub = (subName, setter) => {
+        expensesBaselineLoaded = false;
+        nudgesBaselineLoaded = false;
+
+        const watchSub = (subName, setter, onDocsSnapshot) => {
           const colRef = collection(db, "households", householdId, subName);
           subUnsubscribers.push(
             onSnapshot(
               colRef,
               (subSnap) => {
-                setter(subSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
+                const list = subSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                setter(list);
+                if (onDocsSnapshot) {
+                  onDocsSnapshot(list, subSnap);
+                }
                 const avail = computeAvailableMonthKeys();
                 if (!avail.includes(state.selectedMonthKey)) {
                   state.selectedMonthKey = avail[avail.length - 1] || currentMonthKey();
@@ -404,9 +570,94 @@ function subscribeHouseholdData(householdId, uid) {
             )
           );
         };
-        watchSub("expenses", (list) => { state.expenses = list; });
+
+        watchSub(
+          "expenses",
+          (list) => { state.expenses = list; },
+          (list) => {
+            if (!expensesBaselineLoaded) {
+              for (const exp of list) {
+                notifiedExpenseIds.add(exp.id);
+              }
+              expensesBaselineLoaded = true;
+              return;
+            }
+            const curHh = state.household;
+            const sym = curHh?.currencySymbol || "$";
+            for (const exp of list) {
+              if (!notifiedExpenseIds.has(exp.id)) {
+                notifiedExpenseIds.add(exp.id);
+                const payerName = memberName(curHh, exp.paidByMemberId);
+                const cleanTitle = exp.title || "Expense";
+                const totalFormatted = formatMoney(exp.totalCents || 0, sym);
+                if (!locallyCreatedExpenseIds.has(exp.id)) {
+                  triggerIncomingExpenseNotification({
+                    id: exp.id,
+                    payerName,
+                    title: cleanTitle,
+                    totalFormatted
+                  });
+                }
+                // Bridge expenses added from an already-installed Android APK into paymentNudges for other roommates' Android phones
+                const prefix = `exp_nudge_${exp.id}_`.replace(/[^a-zA-Z0-9_-]/g, "_");
+                const alreadyBridged = state.paymentNudges.some((n) => String(n.id || "").startsWith(prefix));
+                if (!alreadyBridged && curHh) {
+                  try {
+                    const relayBatch = writeBatch(db);
+                    const count = appendExpenseNudgesToBatch(
+                      relayBatch,
+                      curHh,
+                      uid,
+                      exp.id,
+                      exp.paidByMemberId,
+                      cleanTitle,
+                      exp.totalCents || 0,
+                      exp.createdByUid || uid
+                    );
+                    if (count > 0) {
+                      relayBatch.commit().catch(() => {});
+                    }
+                  } catch {
+                    // ignore relay race condition
+                  }
+                }
+              }
+            }
+          }
+        );
         watchSub("settlements", (list) => { state.settlements = list; });
         watchSub("recurringBills", (list) => { state.recurringBills = list; });
+        watchSub(
+          "paymentNudges",
+          (list) => { state.paymentNudges = list; },
+          (list) => {
+            if (!nudgesBaselineLoaded) {
+              for (const n of list) {
+                notifiedWebNudgeIds.add(n.id);
+              }
+              nudgesBaselineLoaded = true;
+              return;
+            }
+            const curHh = state.household;
+            const sym = curHh?.currencySymbol || "$";
+            for (const n of list) {
+              if (!n.acknowledged && !notifiedWebNudgeIds.has(n.id)) {
+                notifiedWebNudgeIds.add(n.id);
+                const isForMe = n.toUid === uid || n.toMemberId === uid;
+                if (isForMe && n.createdByUid !== uid && !String(n.id || "").startsWith("exp_nudge_")) {
+                  const sender = memberName(curHh, n.fromMemberId);
+                  const amt = formatMoney(n.amountCents || 0, sym);
+                  triggerIncomingExpenseNotification({
+                    id: n.id,
+                    payerName: sender,
+                    title: n.message || "Payment Reminder",
+                    totalFormatted: amt
+                  });
+                }
+              }
+            }
+          }
+        );
       }
       render();
     },
@@ -1152,14 +1403,28 @@ async function saveExpenseWeb({
         createdAt: serverTimestamp()
       });
     }
+    if (receiptTargetRef) {
+      locallyCreatedExpenseIds.add(receiptTargetRef.id);
+    }
+    locallyCreatedExpenseIds.add(elecRef.id);
+    appendExpenseNudgesToBatch(
+      batch,
+      hh,
+      actorId,
+      elecRef.id,
+      paidByMemberId,
+      !rentAlreadyExists ? "House Rent & Room Electricity" : "Room Electricity",
+      !rentAlreadyExists ? totalCents : elecCents
+    );
     await batch.commit();
     showToast(`Split: Rent ${formatMoney(fixedRent, hh.currencySymbol)} + Electricity ${formatMoney(elecCents, hh.currencySymbol)}`);
     return;
   }
 
   const expRef = doc(collection(db, "households", hh.id, "expenses"));
+  const resolvedTitle = title.trim().slice(0, 120) || safeMerchant || "Expense";
   const payload = {
-    title: title.trim().slice(0, 120) || safeMerchant || "Expense",
+    title: resolvedTitle,
     merchant: safeMerchant,
     category,
     monthKey,
@@ -1196,6 +1461,16 @@ async function saveExpenseWeb({
       createdAt: serverTimestamp()
     });
   }
+  locallyCreatedExpenseIds.add(expRef.id);
+  appendExpenseNudgesToBatch(
+    batch,
+    hh,
+    actorId,
+    expRef.id,
+    paidByMemberId,
+    resolvedTitle,
+    totalCents
+  );
   await batch.commit();
   showToast(hasReceipt ? "Expense & scanned receipt saved!" : "Expense saved & synced!");
 }
@@ -2543,6 +2818,48 @@ function renderDashboard() {
     render();
   };
 
+  const incomingNudgesForMe = (state.paymentNudges || [])
+    .filter((n) => !n.acknowledged && n.createdByUid !== myId && (n.toUid === myId || n.toMemberId === myId))
+    .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+
+  const combinedAlerts = [
+    ...state.liveExpenseAlerts.map((a) => ({
+      key: `live_${a.id}`,
+      payerName: a.payerName,
+      title: a.title,
+      totalFormatted: a.totalFormatted,
+      onDismiss: () => dismissLiveExpenseAlert(a.id)
+    })),
+    ...incomingNudgesForMe
+      .filter((n) => {
+        // Avoid duplicating if the corresponding live expense alert is already visible
+        const matchExpId = String(n.id || "").startsWith("exp_nudge_")
+          ? String(n.id).replace(/^exp_nudge_/, "").split("_")[0]
+          : null;
+        return !matchExpId || !state.liveExpenseAlerts.some((a) => a.id.startsWith(matchExpId));
+      })
+      .slice(0, 2)
+      .map((n) => {
+        const sender = memberName(hh, n.fromMemberId);
+        const amt = formatMoney(n.amountCents || 0, sym);
+        // Extract clean expense title if formatted as "Payer added Title ($Amount)"
+        let cleanTitle = n.message || "Expense";
+        const addedIdx = cleanTitle.indexOf(" added ");
+        if (addedIdx !== -1) {
+          cleanTitle = cleanTitle.slice(addedIdx + 7).replace(/\s*\([^)]*\)\s*$/, "").trim() || cleanTitle;
+        }
+        return {
+          key: `nudge_${n.id}`,
+          payerName: sender,
+          title: cleanTitle,
+          totalFormatted: amt,
+          onDismiss: () => acknowledgeNudgeWeb(n.id)
+        };
+      })
+  ];
+
+  const browserPerm = getBrowserNotificationPermission();
+
   const mainChildren = [
     // Mobile Compact Brand Bar (hidden on desktop where Sidebar is shown)
     el("div", { class: "mobile-top-bar" }, [
@@ -2553,13 +2870,57 @@ function renderDashboard() {
           el("div", { class: "muted", text: `${displayUserName} · Code ${hh.inviteCode}` })
         ])
       ]),
-      el("button", {
-        class: "theme-circle-btn",
-        title: state.theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
-        text: state.theme === "dark" ? "☀" : "🌙",
-        onClick: toggleTheme
-      })
-    ])
+      el("div", { class: "row" }, [
+        browserPerm === "default"
+          ? el("button", {
+              type: "button",
+              class: "btn btn-tonal btn-sm",
+              text: "🔔 Enable Alerts",
+              onClick: requestBrowserNotificationPermission
+            })
+          : null,
+        el("button", {
+          class: "theme-circle-btn",
+          title: state.theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode",
+          text: state.theme === "dark" ? "☀" : "🌙",
+          onClick: toggleTheme
+        })
+      ])
+    ]),
+    // Live Firebase Expense Notification Popups (Payer name, expense title, and total amount only)
+    combinedAlerts.length > 0
+      ? el(
+          "div",
+          { class: "firebase-expense-alert-stack" },
+          combinedAlerts.map((alert) =>
+            el("div", { class: "firebase-expense-alert", role: "status" }, [
+              el("div", { class: "firebase-expense-alert-main" }, [
+                el("div", { class: "firebase-expense-alert-badge" }, [
+                  el("span", { class: "firebase-expense-alert-dot" }),
+                  el("span", { text: `NEW EXPENSE · ${alert.payerName}` })
+                ]),
+                el("div", {
+                  class: "firebase-expense-alert-title",
+                  text: `${alert.payerName} added ${alert.title}`
+                })
+              ]),
+              el("div", { class: "firebase-expense-alert-actions" }, [
+                el("span", {
+                  class: "firebase-expense-alert-amount mono",
+                  text: alert.totalFormatted
+                }),
+                el("button", {
+                  type: "button",
+                  class: "firebase-expense-alert-close",
+                  title: "Dismiss notification",
+                  text: "✕",
+                  onClick: alert.onDismiss
+                })
+              ])
+            ])
+          )
+        )
+      : null
   ];
 
   if (state.activeTab === "sheet") {
@@ -3036,6 +3397,69 @@ function renderDashboard() {
               : null
           ]);
         }))
+      ]),
+      el("div", { class: "card col", style: "margin-bottom:14px" }, [
+        (() => {
+          const userNotifsEnabled = state.userProfile?.notificationsEnabled !== false;
+          const perm = getBrowserNotificationPermission();
+          const statusLabel = !userNotifsEnabled
+            ? "Muted"
+            : perm === "granted"
+              ? "Browser & Firebase Live"
+              : "Firebase Live";
+          const statusCls = !userNotifsEnabled ? "status-clear" : "status-owed";
+          return el("div", { class: "col" }, [
+            el("div", { class: "row-between" }, [
+              el("span", { class: "label-xs", text: "FIREBASE EXPENSE NOTIFICATIONS" }),
+              el("span", { class: `status-pill ${statusCls}`, text: statusLabel })
+            ]),
+            el("p", {
+              class: "muted",
+              text: "Automatically pops notifications with payer name, expense title, and total amount on Web and installed Android phones via Firebase."
+            }),
+            el("div", { class: "row", style: "flex-wrap:wrap" }, [
+              perm === "default"
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-primary btn-sm",
+                    text: "Enable Browser Alerts",
+                    onClick: requestBrowserNotificationPermission
+                  })
+                : null,
+              el("button", {
+                type: "button",
+                class: "btn btn-tonal btn-sm",
+                text: userNotifsEnabled ? "Mute Notifications" : "Turn On Notifications",
+                onClick: async () => {
+                  if (!state.firebaseUser) return;
+                  const nextVal = !userNotifsEnabled;
+                  try {
+                    await updateDoc(doc(db, "users", state.firebaseUser.uid), {
+                      notificationsEnabled: nextVal,
+                      updatedAt: serverTimestamp()
+                    });
+                    showToast(nextVal ? "Firebase expense notifications enabled!" : "Notifications muted.");
+                  } catch (err) {
+                    showToast(err.message || "Could not update notification preference.");
+                  }
+                }
+              }),
+              el("button", {
+                type: "button",
+                class: "btn btn-outline btn-sm",
+                text: "Preview Popup",
+                onClick: () => {
+                  triggerIncomingExpenseNotification({
+                    id: `preview_${Date.now()}`,
+                    payerName: displayUserName,
+                    title: "Grocery Shopping",
+                    totalFormatted: formatMoney(2200, sym)
+                  });
+                }
+              })
+            ])
+          ]);
+        })()
       ]),
       el("div", { class: "card col" }, [
         (() => {

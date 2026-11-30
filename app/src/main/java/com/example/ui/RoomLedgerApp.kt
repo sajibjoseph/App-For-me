@@ -1,8 +1,12 @@
 package com.example.ui
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -88,6 +92,7 @@ import com.example.data.model.ExpenseCategory
 import com.example.data.model.RecurringBill
 import com.example.data.repository.HouseholdRepository
 import com.example.service.BillReminderWorker
+import com.example.service.ExpenseSyncWorker
 import com.example.service.NotificationHelper
 import com.example.ui.screens.AddExpenseSheetContent
 import com.example.ui.screens.AuthScreen
@@ -228,6 +233,21 @@ private fun ActiveHouseholdHost(
                     },
                     onSyncEndOfMonthReminder = { hhName, pendingSummary, enabled ->
                         BillReminderWorker.syncEndOfMonthSchedule(app, hhName, pendingSummary, enabled)
+                    },
+                    onSyncExpenseWorker = { hhId, currencySym, actorId, enabled ->
+                        ExpenseSyncWorker.syncSchedule(app, hhId, currencySym, actorId, enabled)
+                    },
+                    hasSeededExpenseBaseline = { hhId ->
+                        NotificationHelper.hasSeededExpenseBaseline(app, hhId)
+                    },
+                    seedExpenseBaseline = { hhId, ids ->
+                        NotificationHelper.seedExpenseBaseline(app, hhId, ids)
+                    },
+                    markExpenseSeen = { hhId, expId ->
+                        NotificationHelper.markExpenseSeen(app, hhId, expId)
+                    },
+                    isLocallyCreatedExpense = { expId ->
+                        NotificationHelper.isLocallyCreatedExpense(expId)
                     }
                 )
             }
@@ -266,6 +286,28 @@ private fun ActiveHouseholdHost(
             } catch (_: ActivityNotFoundException) {
                 scope.launch { snackbarHostState.showSnackbar("No web browser found on this device.") }
             }
+        }
+    }
+
+    val startupNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            NotificationHelper.ensureChannels(context)
+        }
+    }
+    var promptedNotifPermission by remember(sessionKey) { mutableStateOf(false) }
+
+    LaunchedEffect(uiState) {
+        val ready = uiState as? HouseholdUiState.Ready ?: return@LaunchedEffect
+        if (
+            !promptedNotifPermission &&
+            ready.userProfile.notificationsEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !NotificationHelper.hasRuntimeNotificationPermission(context)
+        ) {
+            promptedNotifPermission = true
+            startupNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -573,7 +615,10 @@ private fun ActiveHouseholdHost(
                                             )
                                         },
                                         onExitSession = performExitSession,
-                                        onLeaveHousePermanently = householdViewModel::leaveOrDeleteHouseholdPermanently
+                                        onLeaveHousePermanently = householdViewModel::leaveOrDeleteHouseholdPermanently,
+                                        onShowMessage = { msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
                                     )
                                 }
                             }

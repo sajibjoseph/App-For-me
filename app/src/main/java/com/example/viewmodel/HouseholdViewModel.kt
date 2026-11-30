@@ -109,7 +109,12 @@ class HouseholdViewModel(
     val activeSession: ActiveSession,
     private val roommateSessionStore: RoommateSessionStore,
     private val onPostNotification: (id: Int, title: String, body: String, isPaymentReminder: Boolean) -> Unit,
-    private val onSyncEndOfMonthReminder: (householdName: String, pendingSummary: String, enabled: Boolean) -> Unit
+    private val onSyncEndOfMonthReminder: (householdName: String, pendingSummary: String, enabled: Boolean) -> Unit,
+    private val onSyncExpenseWorker: (householdId: String, currencySymbol: String, actorId: String, enabled: Boolean) -> Unit = { _, _, _, _ -> },
+    private val hasSeededExpenseBaseline: (householdId: String) -> Boolean = { false },
+    private val seedExpenseBaseline: (householdId: String, expenseIds: Collection<String>) -> Unit = { _, _ -> },
+    private val markExpenseSeen: (householdId: String, expenseId: String) -> Boolean = { _, _ -> true },
+    private val isLocallyCreatedExpense: (expenseId: String) -> Boolean = { false }
 ) : ViewModel() {
 
     private val _selectedMonthKey = MutableStateFlow(MonthlyLedgerCalculator.currentMonthKey())
@@ -125,6 +130,7 @@ class HouseholdViewModel(
     val receiptViewerState: StateFlow<ReceiptViewerState> = _receiptViewerState.asStateFlow()
 
     private val notifiedNudgeIds = mutableSetOf<String>()
+    private val notifiedExpenseIds = mutableSetOf<String>()
     private val autoPostedKeys = mutableSetOf<String>()
     private val seededDefaultBillsHouseholds = mutableSetOf<String>()
     private val clearedStaleHouseholdIds = mutableSetOf<String>()
@@ -150,7 +156,7 @@ class HouseholdViewModel(
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
+            started = SharingStarted.Eagerly,
             initialValue = HouseholdUiState.Loading
         )
 
@@ -301,6 +307,12 @@ class HouseholdViewModel(
             }
         }
         onSyncEndOfMonthReminder(household.name, pendingText, profile.notificationsEnabled)
+        onSyncExpenseWorker(
+            household.id,
+            household.currencySymbol,
+            activeSession.actorId,
+            profile.notificationsEnabled
+        )
 
         if (isOwner) {
             viewModelScope.launch {
@@ -339,19 +351,59 @@ class HouseholdViewModel(
                 }
             }
 
-        // Deliver explicit roommate nudges when sent
+        // Deliver real-time expense notifications & roommate nudges via Firebase
+        if (!hasSeededExpenseBaseline(household.id)) {
+            val allIds = expenses.map { it.id }
+            seedExpenseBaseline(household.id, allIds)
+            notifiedExpenseIds.addAll(allIds)
+            activeNudges.filter { it.id.startsWith("exp_nudge_") }.forEach { notifiedNudgeIds.add(it.id) }
+        } else {
+            expenses.forEach { exp ->
+                val isNewInPrefs = markExpenseSeen(household.id, exp.id)
+                val isNewInSession = notifiedExpenseIds.add(exp.id)
+                if (isNewInPrefs && isNewInSession) {
+                    val expectedNudgeId = "exp_nudge_${exp.id}_$currentMemberId"
+                        .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                        .take(120)
+                    notifiedNudgeIds.add(expectedNudgeId)
+
+                    val createdLocallyOnThisDevice = isLocallyCreatedExpense(exp.id)
+                    if (profile.notificationsEnabled && !createdLocallyOnThisDevice) {
+                        val payerName = household.memberName(exp.paidByMemberId)
+                        val amt = MonthlyLedgerCalculator.formatMoney(exp.totalCents, household.currencySymbol)
+                        onPostNotification(
+                            exp.id.hashCode(),
+                            "$payerName added ${exp.title}",
+                            "Total: $amt",
+                            false
+                        )
+                        _snackbarEvents.tryEmit("$payerName added ${exp.title} · $amt")
+                    }
+                }
+            }
+        }
+
         if (profile.notificationsEnabled) {
             activeNudges.forEach { nudge ->
                 val isForMe = nudge.toUid == activeSession.actorId || nudge.toMemberId == currentMemberId
                 if (isForMe && nudge.createdByUid != activeSession.actorId && notifiedNudgeIds.add(nudge.id)) {
                     val sender = household.memberName(nudge.fromMemberId)
                     val amt = MonthlyLedgerCalculator.formatMoney(nudge.amountCents, household.currencySymbol)
-                    onPostNotification(
-                        nudge.id.hashCode(),
-                        "Payment Reminder from $sender",
-                        "$amt requested · ${nudge.message}",
-                        true
-                    )
+                    if (nudge.id.startsWith("exp_nudge_")) {
+                        onPostNotification(
+                            nudge.id.hashCode(),
+                            "New Expense · $sender",
+                            nudge.message,
+                            false
+                        )
+                    } else {
+                        onPostNotification(
+                            nudge.id.hashCode(),
+                            "Payment Reminder from $sender",
+                            "$amt requested · ${nudge.message}",
+                            true
+                        )
+                    }
                 }
             }
         }
