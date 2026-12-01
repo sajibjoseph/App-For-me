@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.core.AppThemeMode
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.Household
@@ -129,7 +131,8 @@ fun SettingsSheetContent(
     onToggleNotifications: (Boolean) -> Unit,
     onSendPasswordReset: () -> Unit,
     onExitSession: () -> Unit,
-    onLeaveHousePermanently: () -> Unit
+    onLeaveHousePermanently: () -> Unit,
+    onCheckForUpdate: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var showPermanentLeaveDialog by remember { mutableStateOf(false) }
@@ -769,6 +772,40 @@ fun SettingsSheetContent(
                     },
                     modifier = Modifier.testTag("settings_notifications_switch")
                 )
+            }
+        }
+
+        // 5b. App Updates
+        LedgerCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "App Updates",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "Installed v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onCheckForUpdate,
+                    modifier = Modifier.testTag("settings_check_for_update_button")
+                ) {
+                    Text("Check for Update")
+                }
             }
         }
 

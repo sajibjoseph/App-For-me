@@ -3481,52 +3481,25 @@ function renderDashboard() {
         })()
       ]),
       el("div", { class: "card col", style: "margin-bottom:14px" }, [
-        (() => {
-          const upd = state.appUpdateConfig;
-          const hasNew = upd && Number(upd.latestVersionCode || 0) > WEB_APP_VERSION_CODE;
-          return el("div", { class: "col" }, [
-            el("div", { class: "row-between" }, [
-              el("span", { class: "label-xs", text: "APP UPDATES" }),
-              el("span", {
-                class: `status-pill ${hasNew ? "status-owed" : "status-clear"}`,
-                text: hasNew ? `v${upd.latestVersionName} Ready` : `v${WEB_APP_VERSION_NAME} · Up to date`
-              })
-            ]),
-            el("p", {
-              class: "muted",
-              text: hasNew
-                ? `Update popup active for v${upd.latestVersionName} (Build ${upd.latestVersionCode}).`
-                : `Current version v${WEB_APP_VERSION_NAME} (Build ${WEB_APP_VERSION_CODE}).`
-            }),
-            el("div", { class: "row", style: "flex-wrap:wrap" }, [
-              el("button", {
-                type: "button",
-                class: "btn btn-outline btn-sm",
-                text: hasNew ? "Open Update Popup" : "Check Updates",
-                onClick: () => {
-                  if (hasNew) {
-                    state.dismissedUpdateCode = null;
-                    state.forceShowUpdatePopup = true;
-                    render();
-                  } else {
-                    showToast(`You're on the latest version (v${WEB_APP_VERSION_NAME}).`);
-                  }
-                }
-              }),
-              isHouseOwner
-                ? el("button", {
-                    type: "button",
-                    class: "btn btn-tonal btn-sm",
-                    text: "Push Update Popup",
-                    onClick: () => {
-                      state.modal = "publish_update";
-                      render();
-                    }
-                  })
-                : null
-            ])
-          ]);
-        })()
+        el("div", { class: "row-between" }, [
+          el("span", { class: "label-xs", text: "APP UPDATES" }),
+          el("span", {
+            class: "status-pill status-clear",
+            text: `v${WEB_APP_VERSION_NAME}`
+          })
+        ]),
+        el("p", {
+          class: "muted",
+          text: `Installed v${WEB_APP_VERSION_NAME} (Build ${WEB_APP_VERSION_CODE}).`
+        }),
+        el("button", {
+          type: "button",
+          class: "btn btn-tonal btn-sm",
+          text: "Check for Update",
+          onClick: () => {
+            window.open("https://room-ledger-marfa.web.app/download", "_blank", "noopener,noreferrer");
+          }
+        })
       ]),
       el("div", { class: "card col" }, [
         (() => {
@@ -3651,9 +3624,7 @@ function renderDashboard() {
     state.modal === "settle" ? renderSettleModal() : null,
     state.modal === "receipt" ? renderReceiptModal() : null,
     state.modal === "expense_detail" ? renderExpenseDetailModal() : null,
-    state.modal === "confirm" ? renderConfirmModal() : null,
-    state.modal === "publish_update" ? renderPublishUpdateModal() : null,
-    renderAppUpdateModalIfNeeded()
+    state.modal === "confirm" ? renderConfirmModal() : null
   ]);
 }
 

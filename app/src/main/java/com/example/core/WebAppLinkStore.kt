@@ -10,6 +10,7 @@ private const val WEB_PREFS_NAME = "roomledger_webapp_prefs"
 private const val KEY_WEB_APP_URL = "web_app_base_url"
 
 const val DEFAULT_WEB_APP_URL = "https://room-ledger-marfa.web.app"
+const val APP_DOWNLOAD_URL = "https://room-ledger-marfa.web.app/download"
 
 class WebAppLinkStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(WEB_PREFS_NAME, Context.MODE_PRIVATE)
