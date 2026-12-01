@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,12 +65,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.model.RoommateEntry
 import com.example.domain.MonthlyLedgerCalculator
 import com.example.service.NotificationHelper
 import com.example.ui.components.InviteRoommatesCard
 import com.example.ui.components.LedgerCard
 import com.example.ui.components.MemberAvatar
+import com.example.ui.components.PublishAppUpdateDialog
 import com.example.ui.components.ledgerChoiceChipBorder
 import com.example.ui.components.ledgerChoiceChipColors
 import com.example.ui.theme.MonoAmountHero
@@ -99,7 +102,16 @@ fun RoomScreen(
     onSendPasswordReset: () -> Unit,
     onExitSession: () -> Unit,
     onLeaveHousePermanently: () -> Unit,
-    onShowMessage: (String) -> Unit = {}
+    onShowMessage: (String) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onPublishAppUpdate: (
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minRequiredVersionCode: Int,
+        releaseNotes: String,
+        updateUrl: String
+    ) -> Unit = { _, _, _, _, _ -> },
+    onClearAppUpdate: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -111,6 +123,7 @@ fun RoomScreen(
     var kickingMember by remember { mutableStateOf<RoommateEntry?>(null) }
     var showEditHouseholdDialog by remember { mutableStateOf(false) }
     var showPermanentLeaveDialog by remember { mutableStateOf(false) }
+    var showPublishUpdateDialog by remember { mutableStateOf(false) }
 
     var hasNotifPermission by remember {
         mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -417,6 +430,88 @@ fun RoomScreen(
             }
         }
 
+        // App Version & Updates Card
+        item {
+            val extended = RoomLedgerThemeTokens.extended
+            val remoteUpdate = state.appUpdateConfig
+            val hasUpdate = remoteUpdate != null && remoteUpdate.latestVersionCode > BuildConfig.VERSION_CODE
+
+            LedgerCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                tint = if (hasUpdate) extended.positive else MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = "App Updates",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Installed v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (hasUpdate) extended.positiveContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = if (hasUpdate) "v${remoteUpdate!!.latestVersionName} Ready" else "Up to date",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (hasUpdate) extended.positive else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onCheckForUpdates,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("check_app_updates_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(if (hasUpdate) "Open Update Popup" else "Check Updates")
+                        }
+                        if (state.isHouseOwner) {
+                            FilledTonalButton(
+                                onClick = { showPublishUpdateDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("push_app_update_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Push Update")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Account & Security Card
         item {
             LedgerCard(modifier = Modifier.fillMaxWidth()) {
@@ -523,6 +618,23 @@ fun RoomScreen(
                 }
             }
         }
+    }
+
+    if (showPublishUpdateDialog) {
+        PublishAppUpdateDialog(
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            currentVersionName = BuildConfig.VERSION_NAME,
+            existingConfig = state.appUpdateConfig,
+            onPublish = { code, name, minCode, notes, url ->
+                onPublishAppUpdate(code, name, minCode, notes, url)
+                showPublishUpdateDialog = false
+            },
+            onClear = {
+                onClearAppUpdate()
+                showPublishUpdateDialog = false
+            },
+            onDismiss = { showPublishUpdateDialog = false }
+        )
     }
 
     if (showAddDialog) {

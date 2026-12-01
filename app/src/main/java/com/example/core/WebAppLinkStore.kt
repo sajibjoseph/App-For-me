@@ -39,6 +39,23 @@ class WebAppLinkStore(context: Context) {
             return trimmed
         }
 
+        fun sanitizeExternalHttpsUrl(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.length > 500 || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+                return null
+            }
+            val parsed = try {
+                Uri.parse(trimmed)
+            } catch (_: Exception) {
+                return null
+            }
+            val host = parsed.host?.trim().orEmpty()
+            if (parsed.scheme?.lowercase() != "https" || host.isEmpty() || !host.contains('.')) {
+                return null
+            }
+            return trimmed
+        }
+
         fun buildInviteUrl(inviteCode: String): String {
             val cleanCode = inviteCode.trim().uppercase().filter { it.isLetterOrDigit() }
             return if (cleanCode.isNotEmpty()) "$DEFAULT_WEB_APP_URL/?code=$cleanCode" else "$DEFAULT_WEB_APP_URL/"

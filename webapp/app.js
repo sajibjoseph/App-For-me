@@ -41,6 +41,8 @@ const THEME_KEY = "roomledger_theme_mode";
 const ROOMMATE_SESSION_KEY = "roomledger_roommate_session";
 const WEB_CONFIG_OVERRIDE_KEY = "roomledger_firebase_web_config";
 const CANONICAL_WEB_APP_URL = "https://room-ledger-marfa.web.app";
+const WEB_APP_VERSION_CODE = 3;
+const WEB_APP_VERSION_NAME = "3.0";
 
 const CATEGORIES = [
   { id: "HOUSE_RENT", label: "House Rent", shortLabel: "Rent", pillClass: "cat-rent" },
@@ -68,6 +70,9 @@ const state = {
   recurringBills: [],
   paymentNudges: [],
   liveExpenseAlerts: [],
+  appUpdateConfig: null,
+  dismissedUpdateCode: null,
+  forceShowUpdatePopup: false,
   selectedMonthKey: currentMonthKey(),
   activeTab: "sheet", // "sheet" | "history" | "bills" | "room"
   historySearch: "",
@@ -657,6 +662,20 @@ function subscribeHouseholdData(householdId, uid) {
               }
             }
           }
+        );
+        // Watch household-scoped App Update popup config
+        const updateDocRef = doc(db, "households", householdId, "appUpdates", "latest");
+        subUnsubscribers.push(
+          onSnapshot(
+            updateDocRef,
+            (updSnap) => {
+              state.appUpdateConfig = updSnap.exists() ? { id: updSnap.id, ...updSnap.data() } : null;
+              render();
+            },
+            () => {
+              state.appUpdateConfig = null;
+            }
+          )
         );
       }
       render();
@@ -3461,6 +3480,54 @@ function renderDashboard() {
           ]);
         })()
       ]),
+      el("div", { class: "card col", style: "margin-bottom:14px" }, [
+        (() => {
+          const upd = state.appUpdateConfig;
+          const hasNew = upd && Number(upd.latestVersionCode || 0) > WEB_APP_VERSION_CODE;
+          return el("div", { class: "col" }, [
+            el("div", { class: "row-between" }, [
+              el("span", { class: "label-xs", text: "APP UPDATES" }),
+              el("span", {
+                class: `status-pill ${hasNew ? "status-owed" : "status-clear"}`,
+                text: hasNew ? `v${upd.latestVersionName} Ready` : `v${WEB_APP_VERSION_NAME} · Up to date`
+              })
+            ]),
+            el("p", {
+              class: "muted",
+              text: hasNew
+                ? `Update popup active for v${upd.latestVersionName} (Build ${upd.latestVersionCode}).`
+                : `Current version v${WEB_APP_VERSION_NAME} (Build ${WEB_APP_VERSION_CODE}).`
+            }),
+            el("div", { class: "row", style: "flex-wrap:wrap" }, [
+              el("button", {
+                type: "button",
+                class: "btn btn-outline btn-sm",
+                text: hasNew ? "Open Update Popup" : "Check Updates",
+                onClick: () => {
+                  if (hasNew) {
+                    state.dismissedUpdateCode = null;
+                    state.forceShowUpdatePopup = true;
+                    render();
+                  } else {
+                    showToast(`You're on the latest version (v${WEB_APP_VERSION_NAME}).`);
+                  }
+                }
+              }),
+              isHouseOwner
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-tonal btn-sm",
+                    text: "Push Update Popup",
+                    onClick: () => {
+                      state.modal = "publish_update";
+                      render();
+                    }
+                  })
+                : null
+            ])
+          ]);
+        })()
+      ]),
       el("div", { class: "card col" }, [
         (() => {
           const providerInfo = getAuthProviderInfo(state.firebaseUser);
@@ -3584,8 +3651,222 @@ function renderDashboard() {
     state.modal === "settle" ? renderSettleModal() : null,
     state.modal === "receipt" ? renderReceiptModal() : null,
     state.modal === "expense_detail" ? renderExpenseDetailModal() : null,
-    state.modal === "confirm" ? renderConfirmModal() : null
+    state.modal === "confirm" ? renderConfirmModal() : null,
+    state.modal === "publish_update" ? renderPublishUpdateModal() : null,
+    renderAppUpdateModalIfNeeded()
   ]);
+}
+
+function renderAppUpdateModalIfNeeded() {
+  const upd = state.appUpdateConfig;
+  if (!upd) return null;
+  const latestCode = Number(upd.latestVersionCode || 0);
+  const minCode = Number(upd.minRequiredVersionCode || 0);
+  const hasNewer = latestCode > WEB_APP_VERSION_CODE;
+  const isMandatory = WEB_APP_VERSION_CODE < minCode;
+  const shouldShow =
+    state.forceShowUpdatePopup ||
+    (hasNewer && (isMandatory || state.dismissedUpdateCode !== latestCode));
+  if (!shouldShow) return null;
+
+  const dismissLater = () => {
+    if (isMandatory) return;
+    state.forceShowUpdatePopup = false;
+    state.dismissedUpdateCode = latestCode;
+    render();
+  };
+
+  return el(
+    "div",
+    {
+      class: "modal-backdrop",
+      onClick: (e) => {
+        if (!isMandatory && e.target.classList.contains("modal-backdrop")) dismissLater();
+      }
+    },
+    [
+      el("div", { class: "modal-card", style: "max-width:420px;text-align:center" }, [
+        el("div", { style: "display:flex;justify-content:center" }, [
+          el("span", {
+            class: `status-pill ${isMandatory ? "status-owes" : "status-owed"}`,
+            text: isMandatory ? "REQUIRED UPDATE" : "UPDATE AVAILABLE"
+          })
+        ]),
+        el("h2", { class: "title-lg", text: `RoomLedger v${upd.latestVersionName || latestCode}` }),
+        el("p", {
+          class: "muted",
+          text: isMandatory
+            ? "Please update RoomLedger to continue using your shared household ledger."
+            : "A newer version of RoomLedger is ready with the latest fixes and features."
+        }),
+        el("div", { class: "meta-strip", style: "text-align:left" }, [
+          el("div", { class: "meta-line" }, [
+            el("span", { class: "muted", text: "Version" }),
+            el("span", { class: "mono", text: `v${WEB_APP_VERSION_NAME} → v${upd.latestVersionName || latestCode}` })
+          ]),
+          upd.releaseNotes
+            ? el("div", { style: "margin-top:6px;white-space:pre-line;font-size:13px", text: upd.releaseNotes })
+            : null
+        ]),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary btn-full",
+          text: "Update Now",
+          onClick: () => {
+            state.forceShowUpdatePopup = false;
+            const url = String(upd.updateUrl || "").trim();
+            if (url.startsWith("https://")) {
+              window.open(url, "_blank", "noopener,noreferrer");
+            }
+            window.location.reload();
+          }
+        }),
+        !isMandatory
+          ? el("button", {
+              type: "button",
+              class: "btn btn-ghost btn-full",
+              text: "Maybe Later",
+              onClick: dismissLater
+            })
+          : null
+      ])
+    ]
+  );
+}
+
+function renderPublishUpdateModal() {
+  const hh = state.household;
+  if (!hh) return null;
+  const existing = state.appUpdateConfig;
+  const nextCode = Math.max(WEB_APP_VERSION_CODE + 1, Number(existing?.latestVersionCode || WEB_APP_VERSION_CODE + 1));
+
+  const nameInput = el("input", {
+    class: "input",
+    value: existing?.latestVersionName || `${nextCode}.0`,
+    placeholder: "e.g., 4.0"
+  });
+  const codeInput = el("input", {
+    class: "input",
+    type: "number",
+    value: String(nextCode),
+    min: "1",
+    max: "9999"
+  });
+  const urlInput = el("input", {
+    class: "input",
+    value: existing?.updateUrl || CANONICAL_WEB_APP_URL,
+    placeholder: "https://..."
+  });
+  const notesInput = el("textarea", {
+    class: "input",
+    rows: "3",
+    placeholder: "What's new in this update?"
+  });
+  notesInput.value =
+    existing?.releaseNotes ||
+    "• Instant Firebase expense notifications\n• Compact Invite Roommates card with QR code";
+  const forceCheck = el("input", {
+    type: "checkbox",
+    checked: Number(existing?.minRequiredVersionCode || 0) > WEB_APP_VERSION_CODE
+  });
+  const errBox = el("div", { class: "banner banner-error hidden" });
+
+  const close = () => {
+    state.modal = null;
+    render();
+  };
+
+  return el(
+    "div",
+    {
+      class: "modal-backdrop",
+      onClick: (e) => {
+        if (e.target.classList.contains("modal-backdrop")) close();
+      }
+    },
+    [
+      el("div", { class: "modal-card" }, [
+        el("div", { class: "row-between" }, [
+          el("h2", { class: "title-lg", text: "Push Update Popup" }),
+          el("button", { class: "btn btn-ghost", text: "Close", onClick: close })
+        ]),
+        el("p", {
+          class: "muted",
+          text: `Publishes a Firebase update popup to all roommates on older builds (current Build ${WEB_APP_VERSION_CODE}).`
+        }),
+        el("div", { class: "row", style: "gap:10px" }, [
+          el("div", { class: "field", style: "flex:1" }, [el("label", { text: "Version Name" }), nameInput]),
+          el("div", { class: "field", style: "flex:1" }, [el("label", { text: "Build #" }), codeInput])
+        ]),
+        el("div", { class: "field" }, [el("label", { text: "Update / Download Link (https://)" }), urlInput]),
+        el("div", { class: "field" }, [el("label", { text: "What's New" }), notesInput]),
+        el("label", { class: "row", style: "cursor:pointer;font-size:13px" }, [
+          forceCheck,
+          el("span", { text: "Require update (hide \"Maybe Later\")" })
+        ]),
+        errBox,
+        el("button", {
+          type: "button",
+          class: "btn btn-primary btn-full",
+          text: "Publish Update Popup",
+          onClick: async () => {
+            errBox.classList.add("hidden");
+            const code = parseInt(codeInput.value, 10);
+            const vName = nameInput.value.trim().slice(0, 30);
+            const url = urlInput.value.trim().slice(0, 500);
+            const notes = notesInput.value.trim().slice(0, 600);
+            if (!Number.isInteger(code) || code < 1 || code > 9999) {
+              errBox.textContent = "Enter a valid build number (1–9999).";
+              errBox.classList.remove("hidden");
+              return;
+            }
+            if (!vName) {
+              errBox.textContent = "Enter a version name (e.g., 4.0).";
+              errBox.classList.remove("hidden");
+              return;
+            }
+            if (!/^https:\/\/.+/.test(url)) {
+              errBox.textContent = "Update link must start with https://";
+              errBox.classList.remove("hidden");
+              return;
+            }
+            try {
+              await setDoc(doc(db, "households", hh.id, "appUpdates", "latest"), {
+                latestVersionCode: code,
+                latestVersionName: vName,
+                minRequiredVersionCode: forceCheck.checked ? code : 0,
+                releaseNotes: notes,
+                updateUrl: url,
+                updatedByUid: activeActorId(),
+                updatedAt: serverTimestamp()
+              });
+              showToast(`Update popup published for v${vName}!`);
+              close();
+            } catch (err) {
+              errBox.textContent = err.message || "Failed to publish update popup.";
+              errBox.classList.remove("hidden");
+            }
+          }
+        }),
+        existing
+          ? el("button", {
+              type: "button",
+              class: "btn btn-danger-outline btn-full",
+              text: "Clear Active Update Notice",
+              onClick: async () => {
+                try {
+                  await deleteDoc(doc(db, "households", hh.id, "appUpdates", "latest"));
+                  showToast("Cleared active update popup.");
+                  close();
+                } catch (err) {
+                  showToast(err.message || "Could not clear update notice.");
+                }
+              }
+            })
+          : null
+      ])
+    ]
+  );
 }
 
 function render() {

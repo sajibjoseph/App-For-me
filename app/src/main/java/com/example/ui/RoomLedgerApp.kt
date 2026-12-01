@@ -81,6 +81,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.BuildConfig
 import com.example.R
 import com.example.core.AppThemeMode
 import com.example.core.RoommateSessionStore
@@ -94,6 +95,7 @@ import com.example.data.repository.HouseholdRepository
 import com.example.service.BillReminderWorker
 import com.example.service.ExpenseSyncWorker
 import com.example.service.NotificationHelper
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.screens.AddExpenseSheetContent
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BillsScreen
@@ -277,6 +279,8 @@ private fun ActiveHouseholdHost(
     var showAddFixedBillFromSettings by remember { mutableStateOf(false) }
     var editingBillFromSettings by remember { mutableStateOf<RecurringBill?>(null) }
     var showLastMonthBalancesDialog by remember { mutableStateOf(false) }
+    var dismissedUpdateVersionCode by remember(sessionKey) { mutableStateOf<Int?>(null) }
+    var forceShowUpdateDialog by remember { mutableStateOf(false) }
 
     val openWebAppUrl: (String) -> Unit = { rawUrl ->
         val safeUrl = WebAppLinkStore.sanitizeHttpsUrl(rawUrl)
@@ -286,6 +290,19 @@ private fun ActiveHouseholdHost(
             } catch (_: ActivityNotFoundException) {
                 scope.launch { snackbarHostState.showSnackbar("No web browser found on this device.") }
             }
+        }
+    }
+
+    val openUpdateUrl: (String) -> Unit = { rawUrl ->
+        val safeUrl = WebAppLinkStore.sanitizeExternalHttpsUrl(rawUrl)
+        if (safeUrl != null) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+            } catch (_: ActivityNotFoundException) {
+                scope.launch { snackbarHostState.showSnackbar("No web browser found on this device.") }
+            }
+        } else {
+            scope.launch { snackbarHostState.showSnackbar("Invalid update link configured.") }
         }
     }
 
@@ -618,7 +635,30 @@ private fun ActiveHouseholdHost(
                                         onLeaveHousePermanently = householdViewModel::leaveOrDeleteHouseholdPermanently,
                                         onShowMessage = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
-                                        }
+                                        },
+                                        onCheckForUpdates = {
+                                            val cfg = current.appUpdateConfig
+                                            if (cfg != null && cfg.latestVersionCode > BuildConfig.VERSION_CODE) {
+                                                dismissedUpdateVersionCode = null
+                                                forceShowUpdateDialog = true
+                                            } else {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "You're on the latest version (v${BuildConfig.VERSION_NAME})."
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onPublishAppUpdate = { code, name, minCode, notes, url ->
+                                            householdViewModel.publishAppUpdate(
+                                                latestVersionCode = code,
+                                                latestVersionName = name,
+                                                minRequiredVersionCode = minCode,
+                                                releaseNotes = notes,
+                                                updateUrl = url
+                                            )
+                                        },
+                                        onClearAppUpdate = householdViewModel::clearAppUpdate
                                     )
                                 }
                             }
@@ -784,6 +824,29 @@ private fun ActiveHouseholdHost(
                     onSave = { updatedMap ->
                         householdViewModel.updateAllOpeningBalances(updatedMap)
                         showLastMonthBalancesDialog = false
+                    }
+                )
+            }
+
+            val updateConfig = current.appUpdateConfig
+            val hasNewerUpdate = updateConfig != null && updateConfig.latestVersionCode > BuildConfig.VERSION_CODE
+            val isMandatoryUpdate = updateConfig != null && BuildConfig.VERSION_CODE < updateConfig.minRequiredVersionCode
+            val shouldShowUpdatePopup = updateConfig != null && (
+                forceShowUpdateDialog ||
+                    (hasNewerUpdate && (isMandatoryUpdate || dismissedUpdateVersionCode != updateConfig.latestVersionCode))
+                )
+            if (shouldShowUpdatePopup && updateConfig != null) {
+                AppUpdateDialog(
+                    config = updateConfig,
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    onUpdateNow = { url ->
+                        forceShowUpdateDialog = false
+                        openUpdateUrl(url)
+                    },
+                    onDismissLater = {
+                        forceShowUpdateDialog = false
+                        dismissedUpdateVersionCode = updateConfig.latestVersionCode
                     }
                 )
             }

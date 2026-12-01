@@ -184,6 +184,15 @@ service cloud.firestore {
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128;
     }
 
+    function isValidAppUpdateConfig(data) {
+      return data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 9999 &&
+             data.latestVersionName is string && data.latestVersionName.size() >= 1 && data.latestVersionName.size() <= 30 &&
+             data.minRequiredVersionCode is int && data.minRequiredVersionCode >= 0 && data.minRequiredVersionCode <= 9999 &&
+             data.releaseNotes is string && data.releaseNotes.size() <= 600 &&
+             data.updateUrl is string && data.updateUrl.size() >= 10 && data.updateUrl.size() <= 500 && data.updateUrl.matches('^https://.+') &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128;
+    }
+
     // --- 1. USER PROFILES (Strictly Authenticated Owner-Only PII Isolation) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -464,6 +473,27 @@ service cloud.firestore {
                          );
 
         allow delete: if isValidId(householdId) && isValidId(nudgeId) && isHouseholdMember(householdId);
+      }
+
+      // --- 3F. APP UPDATE POPUP CONFIG (Homeowner-Published, Member-Read) ---
+      match /appUpdates/{docId} {
+        allow get: if isValidId(householdId) && docId == 'latest' && isHouseholdMember(householdId);
+        allow list: if false;
+
+        allow create, update: if isValidId(householdId) &&
+                                 docId == 'latest' &&
+                                 isHouseholdMember(householdId) &&
+                                 householdDoc(householdId).data.createdByUid == request.auth.uid &&
+                                 incoming().keys().hasAll(['latestVersionCode', 'latestVersionName', 'minRequiredVersionCode', 'releaseNotes', 'updateUrl', 'updatedByUid', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['latestVersionCode', 'latestVersionName', 'minRequiredVersionCode', 'releaseNotes', 'updateUrl', 'updatedByUid', 'updatedAt']) &&
+                                 isValidAppUpdateConfig(incoming()) &&
+                                 incoming().updatedByUid == request.auth.uid &&
+                                 incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+        allow delete: if isValidId(householdId) &&
+                         docId == 'latest' &&
+                         isHouseholdMember(householdId) &&
+                         householdDoc(householdId).data.createdByUid == request.auth.uid;
       }
     }
   }

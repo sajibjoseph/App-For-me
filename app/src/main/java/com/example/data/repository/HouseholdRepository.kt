@@ -6,6 +6,7 @@ import com.example.core.OperationType
 import com.example.core.RoommateSession
 import com.example.core.handleFirestoreError
 import com.example.core.unwrapFirestoreError
+import com.example.data.model.AppUpdateConfig
 import com.example.data.model.BillFrequency
 import com.example.data.model.Expense
 import com.example.data.model.ExpenseCategory
@@ -1655,6 +1656,78 @@ class HouseholdRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- APP UPDATE POPUP CONFIG ---
+
+    fun observeAppUpdateConfig(householdId: String): Flow<AppUpdateConfig?> {
+        val docRef = db.collection("households")
+            .document(householdId)
+            .collection("appUpdates")
+            .document("latest")
+        return docRef.snapshots()
+            .map { snap -> if (snap.exists()) snap.toObject(AppUpdateConfig::class.java) else null }
+            .catch { emit(null) }
+    }
+
+    suspend fun publishAppUpdateConfig(
+        householdId: String,
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minRequiredVersionCode: Int,
+        releaseNotes: String,
+        updateUrl: String,
+        actorId: String? = null
+    ): Result<Unit> {
+        val path = "households/$householdId/appUpdates/latest"
+        return try {
+            val resolvedActor = resolveActorId(actorId)
+            val safeCode = latestVersionCode.coerceIn(1, 9999)
+            val safeMinCode = minRequiredVersionCode.coerceIn(0, 9999)
+            val cleanName = latestVersionName.trim().take(30)
+            val cleanNotes = releaseNotes.trim().take(600)
+            val cleanUrl = updateUrl.trim().take(500)
+            require(cleanName.isNotEmpty()) { "Version name is required." }
+            require(cleanUrl.startsWith("https://")) { "Update URL must start with https://" }
+
+            db.collection("households").document(householdId)
+                .collection("appUpdates").document("latest")
+                .set(
+                    mapOf(
+                        "latestVersionCode" to safeCode,
+                        "latestVersionName" to cleanName,
+                        "minRequiredVersionCode" to safeMinCode,
+                        "releaseNotes" to cleanNotes,
+                        "updateUrl" to cleanUrl,
+                        "updatedByUid" to resolvedActor,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearAppUpdateConfig(householdId: String, actorId: String? = null): Result<Unit> {
+        val path = "households/$householdId/appUpdates/latest"
+        return try {
+            resolveActorId(actorId)
+            db.collection("households").document(householdId)
+                .collection("appUpdates").document("latest")
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

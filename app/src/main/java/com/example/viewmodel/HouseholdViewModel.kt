@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.RoommateSession
 import com.example.core.RoommateSessionStore
 import com.example.core.unwrapFirestoreError
+import com.example.data.model.AppUpdateConfig
 import com.example.data.model.BillFrequency
 import com.example.data.model.Expense
 import com.example.data.model.ExpenseCategory
@@ -88,7 +89,8 @@ sealed interface HouseholdUiState {
         val allExpenses: List<Expense>,
         val allSettlements: List<Settlement>,
         val recurringBills: List<RecurringBill>,
-        val activeNudges: List<PaymentNudge>
+        val activeNudges: List<PaymentNudge>,
+        val appUpdateConfig: AppUpdateConfig? = null
     ) : HouseholdUiState {
         val isHouseOwner: Boolean
             get() = isHomeowner && household.createdByUid == currentMemberId
@@ -221,7 +223,7 @@ class HouseholdViewModel(
             flowOf<HouseholdUiState>(HouseholdUiState.NeedsOnboarding(profile))
         } else {
             clearedStaleHouseholdIds.remove(householdId)
-            combine(
+            val ledgerStateFlow = combine(
                 repository.observeExpenses(householdId, currentUid, accessCode),
                 repository.observeSettlements(householdId, currentUid, accessCode),
                 repository.observeRecurringBills(householdId, currentUid, accessCode),
@@ -283,6 +285,12 @@ class HouseholdViewModel(
                     recurringBills = bills.sortedBy { it.dueDayOfMonth },
                     activeNudges = activeNudges
                 )
+            }
+            combine(
+                ledgerStateFlow,
+                repository.observeAppUpdateConfig(householdId)
+            ) { readyState, updateConfig ->
+                readyState.copy(appUpdateConfig = updateConfig)
             }
         }
     }
@@ -885,5 +893,52 @@ class HouseholdViewModel(
     fun buildShareSheetText(): String? {
         val ready = uiState.value as? HouseholdUiState.Ready ?: return null
         return MonthlyLedgerCalculator.buildShareableSheetText(ready.household, ready.summary)
+    }
+
+    fun publishAppUpdate(
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minRequiredVersionCode: Int,
+        releaseNotes: String,
+        updateUrl: String
+    ) {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        if (!ready.isHouseOwner) {
+            _snackbarEvents.tryEmit("Only the homeowner can publish app update popups.")
+            return
+        }
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.publishAppUpdateConfig(
+                householdId = ready.household.id,
+                latestVersionCode = latestVersionCode,
+                latestVersionName = latestVersionName,
+                minRequiredVersionCode = minRequiredVersionCode,
+                releaseNotes = releaseNotes,
+                updateUrl = updateUrl,
+                actorId = activeSession.actorId
+            )
+            _isActionBusy.value = false
+            res.onSuccess {
+                _snackbarEvents.tryEmit("Published update popup for v$latestVersionName!")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to publish app update popup.")
+            }
+        }
+    }
+
+    fun clearAppUpdate() {
+        val ready = uiState.value as? HouseholdUiState.Ready ?: return
+        if (!ready.isHouseOwner) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.clearAppUpdateConfig(ready.household.id, activeSession.actorId)
+            _isActionBusy.value = false
+            res.onSuccess {
+                _snackbarEvents.tryEmit("Cleared active app update popup.")
+            }.onFailure {
+                _snackbarEvents.tryEmit(it.localizedMessage ?: "Failed to clear update notice.")
+            }
+        }
     }
 }

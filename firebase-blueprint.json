@@ -149,6 +149,21 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["fromMemberId", "toMemberId", "toUid", "amountCents", "message", "acknowledged", "accessCode", "memberUids", "createdByUid", "createdAt"]
+    },
+    "AppUpdateConfig": {
+      "title": "AppUpdateConfig",
+      "description": "Homeowner-published app version update notice displayed as an in-app update popup for roommates.",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "minRequiredVersionCode": { "type": "integer" },
+        "releaseNotes": { "type": "string" },
+        "updateUrl": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["latestVersionCode", "latestVersionName", "minRequiredVersionCode", "releaseNotes", "updateUrl", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -183,6 +198,10 @@
     "/households/{householdId}/paymentNudges/{nudgeId}": {
       "schema": { "$ref": "#/entities/PaymentNudge" },
       "description": "Payment nudges scoped by memberUids and accessCode."
+    },
+    "/households/{householdId}/appUpdates/{docId}": {
+      "schema": { "$ref": "#/entities/AppUpdateConfig" },
+      "description": "Household-scoped app update announcement (singleton docId 'latest', homeowner-write, member-read)."
     }
   }
 }

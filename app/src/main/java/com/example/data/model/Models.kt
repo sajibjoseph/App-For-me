@@ -227,3 +227,17 @@ data class PaymentNudge(
     val createdByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class AppUpdateConfig(
+    @DocumentId val id: String = "",
+    val latestVersionCode: Int = 1,
+    val latestVersionName: String = "1.0",
+    val minRequiredVersionCode: Int = 0,
+    val releaseNotes: String = "",
+    val updateUrl: String = "",
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
